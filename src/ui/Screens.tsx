@@ -7,8 +7,8 @@ export const PALETTE = [
 ];
 export const BOT_NAMES = ['Clade B', 'Clade C', 'Clade D', 'Clade A'];
 
-export interface Prefs { name: string; color: string; bots: number; targetVP: number; sound: boolean; speed: 'slow' | 'normal' | 'fast' }
-export const DEFAULT_PREFS: Prefs = { name: GIFT.playerName, color: GIFT.playerColor, bots: 2, targetVP: 8, sound: true, speed: 'normal' };
+export interface Prefs { name: string; color: string; bots: number; targetVP: number; sound: boolean; speed: 'slow' | 'normal' | 'fast'; botLevel: 'classic' | 'neural' }
+export const DEFAULT_PREFS: Prefs = { name: GIFT.playerName, color: GIFT.playerColor, bots: 2, targetVP: 8, sound: true, speed: 'normal', botLevel: 'classic' };
 
 export function StartScreen({ canContinue, onContinue, onNew, onDedication, onPhotos, onRules }: {
   canContinue: boolean; onContinue: () => void; onNew: () => void; onDedication: () => void; onPhotos: () => void; onRules: () => void;
@@ -62,7 +62,9 @@ export function Photos({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Setup({ prefs, onStart, onBack }: { prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void }) {
+export function Setup({ prefs, onStart, onBack, neuralInfo }: {
+  prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void; neuralInfo: string | null;
+}) {
   const [p, setP] = useState(prefs);
   return (
     <div className="screen" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
@@ -79,6 +81,13 @@ export function Setup({ prefs, onStart, onBack }: { prefs: Prefs; onStart: (p: P
         <label className="field-label">Computer opponents</label>
         <div className="seg">
           {[1, 2, 3].map((n) => <button key={n} className={`btn ${p.bots === n ? 'on' : ''}`} onClick={() => setP({ ...p, bots: n })}>{n}</button>)}
+        </div>
+        <label className="field-label">Opponent brain</label>
+        <div className="seg">
+          <button className={`btn ${p.botLevel === 'classic' ? 'on' : ''}`} onClick={() => setP({ ...p, botLevel: 'classic' })}>Classic<small>hand-written rules</small></button>
+          <button className={`btn ${p.botLevel === 'neural' ? 'on' : ''}`} disabled={!neuralInfo} onClick={() => setP({ ...p, botLevel: 'neural' })}>
+            Neural<small>{neuralInfo ?? 'no trained model yet'}</small>
+          </button>
         </div>
         <label className="field-label">Victory points to win</label>
         <div className="seg">

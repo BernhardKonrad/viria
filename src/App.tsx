@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyAction, hasPlayableCard, newGame, PHASE_LABEL, RuleError, victoryPoints, waitingOn, mutTotal, liveSupers } from './engine/engine';
-import { nextBotMove } from './engine/bot';
+import { nextNeuralBotMove, type MLPWeights, OBS_SIZE, N_ACTIONS } from './engine/rl';
 import { CARD_DEFS } from './engine/cards';
 import type { Action, Card, CardKind, GameState, LogEntry } from './engine/types';
 import { Board, HINTS, type FieldKey } from './ui/Board';
@@ -33,6 +33,15 @@ export default function App() {
   const [ticker, setTicker] = useState<LogEntry | null>(null);
   const [error, setError] = useState('');
   const lastN = useRef<number>(game?.log.at(-1)?.n ?? 0);
+  const [model, setModel] = useState<(MLPWeights & { meta?: Record<string, unknown> }) | null>(null);
+  useEffect(() => {
+    fetch('models/viria-dqn.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((m) => { if (m && m.obsSize === OBS_SIZE && m.actions === N_ACTIONS) setModel(m); })
+      .catch(() => {});
+  }, []);
+  const neuralInfo = model ? `trained on ${model.meta?.spiele ?? '?'} games` : null;
+  const brain = prefs.botLevel === 'neural' ? model : null;
 
   const me = useMemo(() => game?.players.findIndex((p) => !p.isBot) ?? 0, [game]);
   useEffect(() => setSoundEnabled(prefs.sound), [prefs.sound]);
@@ -59,7 +68,7 @@ export default function App() {
   // ---- bot driver
   useEffect(() => {
     if (!game || screen !== 'game' || game.step.t === 'gameOver') return;
-    const m = nextBotMove(game);
+    const m = nextNeuralBotMove(game, brain);
     if (!m) {
       // auto-pass the card window when the human has no playable card
       const st = game.step;
@@ -77,7 +86,7 @@ export default function App() {
       });
     }, wait);
     return () => clearTimeout(t);
-  }, [game, screen, prefs.speed, me, dice]);
+  }, [game, screen, prefs.speed, me, dice, brain]);
 
   const act = (a: Action) => {
     if (!game) return;
@@ -100,7 +109,7 @@ export default function App() {
 
   // ---------------- screens
   if (screen === 'dedication') return <><Dedication onClose={() => { save(SEEN_KEY, true); setScreen('start'); }} /><Rotate /></>;
-  if (screen === 'setup') return <><Setup prefs={prefs} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
+  if (screen === 'setup') return <><Setup prefs={prefs} neuralInfo={neuralInfo} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
   if (screen === 'start' || !game) {
     return (
       <>

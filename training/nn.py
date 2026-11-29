@@ -1,0 +1,97 @@
+"""Kleines MLP in reinem numpy mit Adam.
+
+Uebernommen aus TicTacToe_RL_Review/korrigiert/nn.py und fuer Viria erweitert:
+  * beliebige Schichtgroessen (Viria: 170 Eingaben, 42 Aktionen)
+  * Speichern/Laden und JSON-Export fuer den NeuralBot in der App (src/engine/rl.ts: forward)
+"""
+import json
+
+import numpy as np
+
+
+class MLP:
+    def __init__(self, groessen=(170, 128, 128, 42), lr=1e-3, seed=0):
+        rng = np.random.default_rng(seed)
+        self.groessen = tuple(groessen)
+        # He-Initialisierung fuer ReLU, letzte Schicht klein -> alle Q-Werte starten nahe 0
+        self.W, self.b = [], []
+        for i, (n_in, n_out) in enumerate(zip(groessen[:-1], groessen[1:])):
+            letzte = i == len(groessen) - 2
+            std = 0.01 if letzte else np.sqrt(2.0 / n_in)
+            self.W.append(rng.normal(0, std, (n_in, n_out)).astype(np.float32))
+            self.b.append(np.zeros(n_out, np.float32))
+        self.lr, self.t = lr, 0
+        self.m = [np.zeros_like(p) for p in self.W + self.b]
+        self.v = [np.zeros_like(p) for p in self.W + self.b]
+
+    def forward(self, X, merken=False):
+        h = np.asarray(X, np.float32)
+        cache = [h]
+        for i, (W, b) in enumerate(zip(self.W, self.b)):
+            h = h @ W + b
+            if i < len(self.W) - 1:
+                h = np.maximum(h, 0)
+            cache.append(h)
+        if merken:
+            self._cache = cache
+        return h
+
+    def backward(self, d_out):
+        cache = self._cache
+        gW, gb, d = [None] * len(self.W), [None] * len(self.W), d_out
+        for i in reversed(range(len(self.W))):
+            gW[i] = cache[i].T @ d
+            gb[i] = d.sum(axis=0)
+            if i > 0:
+                d = (d @ self.W[i].T) * (cache[i] > 0)
+        self._adam(gW + gb)
+
+    def _adam(self, grads, b1=0.9, b2=0.999, eps=1e-8):
+        self.t += 1
+        for p, g, m, v in zip(self.W + self.b, grads, self.m, self.v):
+            m *= b1
+            m += (1 - b1) * g
+            v *= b2
+            v += (1 - b2) * g * g
+            p -= self.lr * (m / (1 - b1 ** self.t)) / (np.sqrt(v / (1 - b2 ** self.t)) + eps)
+
+    def trainiere_aktionen(self, X, A, Y, huber=1.0):
+        """Ein Gradientenschritt auf L(Q(s,a) - y), nur fuer die gespielte Aktion a.
+
+        Y ist konstant (stop-gradient). Huber-Verlust statt reinem Quadrat: grosse Fehler
+        (seltene, ueberraschende Partieausgaenge) bekommen einen begrenzten Gradienten.
+        """
+        Q = self.forward(X, merken=True)
+        idx = np.arange(len(A))
+        fehler = Q[idx, A] - Y
+        g = np.clip(fehler, -huber, huber)
+        d = np.zeros_like(Q)
+        d[idx, A] = g / len(A)
+        self.backward(d)
+        return float(np.mean(fehler ** 2))
+
+    def kopiere_von(self, other):
+        self.W = [w.copy() for w in other.W]
+        self.b = [b.copy() for b in other.b]
+
+    def speichern(self, pfad):
+        np.savez(pfad, *self.W, *self.b)
+
+    def laden(self, pfad):
+        z = np.load(pfad)
+        k = len(self.W)
+        self.W = [z[f'arr_{i}'] for i in range(k)]
+        self.b = [z[f'arr_{k + i}'] for i in range(k)]
+
+    def exportiere_json(self, pfad, meta=None):
+        """Gewichte fuer den Browser (src/engine/rl.ts, MLPWeights)."""
+        daten = {
+            'sizes': list(self.groessen),
+            'obsSize': self.groessen[0],
+            'actions': self.groessen[-1],
+            'W': [np.round(w, 5).tolist() for w in self.W],
+            'b': [np.round(b, 5).tolist() for b in self.b],
+            'meta': meta or {},
+        }
+        with open(pfad, 'w') as f:
+            json.dump(daten, f, separators=(',', ':'))

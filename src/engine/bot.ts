@@ -24,7 +24,7 @@ function allocFor(total: number): MutationAlloc {
 }
 
 /** A card the bot wants to play in the card window, or null. */
-function chooseCardPlay(s: GameState, me: PlayerId): Action | null {
+export function chooseCardPlay(s: GameState, me: PlayerId): Action | null {
   const p = s.players[me];
   const tries: { cardId: number; args: CardArgs }[] = [];
   for (const c of p.hand) {
