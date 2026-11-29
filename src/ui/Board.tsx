@@ -110,7 +110,7 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
               <div key={p.id} className="tnum" style={{ background: p.color }} title={`${p.name}'s transition number`}>{p.transitionNumber || '?'}</div>
             ))}
           </div>
-          <div className="rules">&lt; → productive · &gt; → latent<br />🎬 reroll · ⓜ ±1</div>
+          <div className="rules">&lt; productive · &gt; latent · 🎬 reroll · ⓜ ±1</div>
           <Bubbles s={s} bubble="transition" />
         </>)}
       {panel('transmission', 'transmission', 'Transmission',

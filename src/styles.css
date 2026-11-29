@@ -153,7 +153,7 @@ button { font: inherit; color: inherit; }
 .hand-cards { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 2px; }
 .mini-card {
   flex: none; width: 84px; height: 58px; border: 1.5px solid var(--line); border-radius: 7px; background: var(--card);
-  padding: 5px; font-family: var(--hand); font-size: 12px; line-height: 1.1; cursor: pointer; box-shadow: 0 2px 0 var(--line);
+  padding: 4px 5px; font-family: var(--hand); font-size: 11px; line-height: 1.05; cursor: pointer; box-shadow: 0 2px 0 var(--line);
   display: flex; flex-direction: column; justify-content: space-between; text-align: left;
 }
 .mini-card .k { font-size: 9px; font-family: var(--sans); color: var(--ink-soft); text-transform: uppercase; letter-spacing: .04em; }
