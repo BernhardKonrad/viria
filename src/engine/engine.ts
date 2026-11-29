@@ -1,7 +1,7 @@
 import { CARD_DEFS, RESISTANCE_COST, ALL_KINDS } from './cards';
 import type {
   Action, ActiveCard, BubblePhase, Card, CardArgs, CardKind, GameState, LogEntry, MutationAlloc,
-  PhaseName, Player, PlayerId, ResistanceType, StackEntry, Step,
+  PhaseName, Player, PlayerId, ResistanceType, StackEntry,
 } from './types';
 import { BUBBLES } from './types';
 
@@ -207,6 +207,25 @@ export function applyAction(prev: GameState, pid: PlayerId, a: Action): GameStat
 
 export function canApply(s: GameState, pid: PlayerId, a: Action): boolean {
   try { applyAction(s, pid, a); return true; } catch (e) { if (e instanceof RuleError) return false; throw e; }
+}
+
+/** Does the player hold any card that could be played right now (with some choice of targets)? */
+export function hasPlayableCard(s: GameState, pid: PlayerId): boolean {
+  if (s.step.t !== 'cardWindow') return false;
+  const ids = s.players.map((p) => p.id);
+  for (const c of s.players[pid].hand) {
+    const options: CardArgs[] = [{}];
+    for (const t of ids) {
+      options.push({ targetPlayer: t });
+      for (const size of [1, 3, 6, 10]) options.push({ targetPlayer: t, attackSize: size });
+      for (const v of s.players[t].superViruses) options.push({ targetPlayer: t, superId: v.id });
+      if (t !== pid) options.push({ takeover: { [t]: 4 } });
+    }
+    for (const r of ['infected', 'house', 'latent'] as ResistanceType[]) options.push({ resistanceType: r });
+    for (const ac of s.active) options.push({ activeCardId: ac.card.id });
+    if (options.some((args) => canApply(s, pid, { type: 'playCard', cardId: c.id, args }))) return true;
+  }
+  return false;
 }
 
 function checkWin(s: GameState) {
