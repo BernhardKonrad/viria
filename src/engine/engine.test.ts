@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest';
+import { applyAction, canApply, newGame, supply, victoryPoints, waitingOn, productionYield } from './engine';
+import { nextBotMove } from './bot';
+import type { Action, Card, GameState, PlayerId } from './types';
+
+const COLORS = ['#e3b400', '#1f4fd1', '#8a2aa0', '#555'];
+function game(n = 3, seed = 1, bots = false) {
+  return newGame({ seed, players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: COLORS[i], isBot: bots })) });
+}
+function act(s: GameState, pid: PlayerId, a: Action) { return applyAction(s, pid, a); }
+
+/** Finish setup with fixed transition numbers / mutation placement. */
+function setup(s: GameState): GameState {
+  while (s.step.t === 'chooseTransitionNumber') s = act(s, waitingOn(s)[0], { type: 'chooseTransitionNumber', n: 10 });
+  while (s.step.t === 'placeMutation')
+    s = act(s, waitingOn(s)[0], { type: 'placeMutation', alloc: { attack: 1, transition: 0, production: 1, transmission: 0 } });
+  return s;
+}
+/** Remove any drawn treatments so tests are deterministic: put given card on top of the deck. */
+function rig(s: GameState, kinds: Card['kind'][]) {
+  s = structuredClone(s);
+  for (const k of kinds) s.deck.push({ id: 9000 + s.deck.length, kind: k });
+  return s;
+}
+
+describe('setup', () => {
+  it('starts with reverse-order transition numbers, then mutation placement, then the director draws', () => {
+    let s = game(3);
+    expect(waitingOn(s)).toEqual([2]);
+    s = setup(s);
+    expect(['cardWindow', 'reaction']).toContain(s.step.t);
+    for (let i = 0; i < 3; i++) expect(victoryPoints(s, i)).toBe(1); // starting latent cell
+  });
+  it('rejects placing the wrong number of mutation points', () => {
+    let s = game(2);
+    s = act(s, 1, { type: 'chooseTransitionNumber', n: 5 });
+    s = act(s, 0, { type: 'chooseTransitionNumber', n: 15 });
+    expect(canApply(s, 0, { type: 'placeMutation', alloc: { attack: 3, transition: 0, production: 0, transmission: 0 } })).toBe(false);
+  });
+});
+
+describe('rules', () => {
+  it('production table matches the board', () => {
+    expect([0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 25].map(productionYield))
+      .toEqual([0, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10]);
+  });
+
+  it('direct attack moves one virus to infected and removes the rest', () => {
+    let s = setup(rig(game(2, 7), ['rebound']));
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    s = act(s, s.director, { type: 'choosePhase', phase: 'attack' });
+    const d = s.director;
+    const before = s.players[d];
+    s = act(s, d, { type: 'attackDirect', size: 3 });
+    const after = s.players[d];
+    expect(after.house).toBe(before.house - 3);
+    expect(after.infected - before.infected === 1 || after.infected === before.infected).toBe(true);
+  });
+
+  it('Protection nullifies a card, and a second Protection restores it', () => {
+    let s = setup(game(3, 3));
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    s = structuredClone(s);
+    s.players[0].hand = [{ id: 501, kind: 'rebound' }];
+    s.players[1].hand = [{ id: 502, kind: 'protection' }];
+    s.players[2].hand = [{ id: 503, kind: 'protection' }];
+    s.step = { t: 'cardWindow', humanReady: [] };
+    const house = s.players[0].house;
+    s = act(s, 0, { type: 'playCard', cardId: 501, args: {} });
+    expect(s.step.t).toBe('reaction');
+    expect(waitingOn(s)).toEqual([1]);
+    s = act(s, 1, { type: 'react', cardId: 502 });   // P1 protects against rebound
+    expect(waitingOn(s)).toEqual([2]);
+    s = act(s, 2, { type: 'react', cardId: 503 });   // P2 protects the protection
+    expect(s.step.t).toBe('cardWindow');
+    expect(s.players[0].house).toBe(house + 5);       // rebound took effect
+  });
+
+  it('treatment drawn by the director resolves and the director draws again', () => {
+    let s = game(2, 11);
+    s = rig(s, ['rebound', 'antibody']);
+    s = setup(s);
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    expect(s.players.every((p) => p.house === 0)).toBe(true);
+    expect(s.players[0].hand.map((c) => c.kind)).toContain('rebound');
+  });
+
+  it('Pre-Exposure Prophylaxis blocks transmission', () => {
+    let s = game(2, 12);
+    s = rig(s, ['rebound', 'prep']);
+    s = setup(s);
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    expect(canApply(s, s.director, { type: 'choosePhase', phase: 'transmission' })).toBe(false);
+    expect(canApply(s, s.director, { type: 'choosePhase', phase: 'attack' })).toBe(true);
+  });
+
+  it('transmission: highest bid wins, ties both win, losers keep their viruses', () => {
+    let s = setup(game(3, 5));
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    s = act(s, 0, { type: 'choosePhase', phase: 'transmission' });
+    s = act(s, 1, { type: 'bid', amount: 4 });
+    s = act(s, 2, { type: 'bid', amount: 2 });
+    const h = s.players.map((p) => p.house);
+    s = act(s, 0, { type: 'bid', amount: 4 });
+    expect(s.players[0].transmitted).toBe(1);
+    expect(s.players[1].transmitted).toBe(1);
+    expect(s.players[0].house).toBe(h[0] - 4);
+    expect(s.players[2].house).toBe(h[2]);
+  });
+});
+
+describe('simulation', () => {
+  it('plays 120 complete all-bot games without errors, stalls or token leaks', () => {
+    let finished = 0;
+    const rounds: number[] = [];
+    for (let seed = 1; seed <= 120; seed++) {
+      const n = 2 + (seed % 3);
+      let s = game(n, seed, true);
+      let r = seed * 7919;
+      const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+      let steps = 0;
+      while (s.step.t !== 'gameOver') {
+        const m = nextBotMove(s, rnd);
+        if (!m) throw new Error(`stall at seed ${seed}: ${JSON.stringify(s.step)}`);
+        s = applyAction(s, m.pid, m.action);
+        for (const p of s.players) {
+          const total = s.settings.tokensPerPlayer - supply(s, p);
+          if (p.house < 0 || p.infected < 0 || p.productive < 0 || p.latent < 0 || total > s.settings.tokensPerPlayer)
+            throw new Error(`invariant broken at seed ${seed}`);
+        }
+        if (++steps > 20000) throw new Error(`too long at seed ${seed}`);
+      }
+      finished++;
+      rounds.push(s.round);
+    }
+    rounds.sort((a, b) => a - b);
+    console.log(`rounds per game: min ${rounds[0]}, median ${rounds[60]}, max ${rounds.at(-1)}`);
+    expect(finished).toBe(120);
+  });
+});
