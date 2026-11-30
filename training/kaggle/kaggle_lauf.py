@@ -91,6 +91,7 @@ def starten(a):
             kaggle('datasets', 'create', '-p', ds, '--dir-mode', 'zip')
         # 2) Kernel (Script), der kaggle_start.py aufruft
         extra = ['--name', a.name, '--stufe', str(a.stufe), '--variante', a.variante]
+        extra += getattr(a, 'weitere', [])   # alles Weitere geht unveraendert an train_nacht.py
         if a.start_modell:
             extra += ['--start-modell', 'start_modell.json', '--vergleichs-modell', 'start_modell.json']
         kd = os.path.join(tmp, 'kernel')
@@ -157,5 +158,8 @@ if __name__ == '__main__':
     sp.add_parser('status')
     h = sp.add_parser('holen')
     h.add_argument('--name', default='kaggle', help='lokaler Ergebnisordner unter training/ergebnisse/')
-    a = p.parse_args()
+    a, weitere = p.parse_known_args()
+    if weitere and a.befehl != 'starten':
+        p.error(f'unbekannte Optionen: {weitere}')
+    a.weitere = weitere
     {'einrichten': einrichten, 'starten': starten, 'status': status, 'holen': holen}[a.befehl](a)

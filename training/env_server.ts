@@ -23,7 +23,7 @@ import type { Action, GameState, PlayerId, Variante } from '../src/engine/types'
 interface Env { s: GameState; pid: PlayerId; seed: number }
 interface Config {
   envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | number[];
-  stufe: Stufe; gegner: string; variante: Variante;
+  stufe: Stufe; gegner: string; variante: Variante; lehrer: boolean;
 }
 
 let cfg: Config;
@@ -89,11 +89,48 @@ function advance(i: number, ended: Ended[]) {
   }
 }
 
+const gleich = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Lehrer (DQfD): welcher Katalog-Zug entspricht dem, was der Regel-Bot hier tun wuerde?
+ * Exakt gleiche Engine-Aktion bevorzugt; sonst die naechstliegende (gleiche Karte, aehnliche
+ * Mutationsverteilung). -1, wenn es keine Entsprechung gibt.
+ */
+function lehrerIndex(s: GameState, pid: PlayerId, mask: Uint8Array): number {
+  const regel = ruleMoveFor(s, pid, rnd);
+  let bester = -1, abstand = Infinity;
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    const a = toAction(s, pid, i);
+    if (!a || a.type !== regel.type) continue;
+    if (gleich(a, regel)) return i;
+    let d = 50;
+    if (a.type === 'placeMutation' && regel.type === 'placeMutation') {
+      d = (['attack', 'transition', 'production', 'transmission'] as const)
+        .reduce((x, b) => x + Math.abs(a.alloc[b] - regel.alloc[b]), 0);
+    } else if (a.type === 'playCard' && regel.type === 'playCard') {
+      d = a.cardId === regel.cardId ? (gleich(a.args.targetPlayer, regel.args.targetPlayer) ? 1 : 2) : 50;
+    }
+    if (d < abstand) { abstand = d; bester = i; }
+  }
+  return abstand < 50 ? bester : -1;
+}
+
+/** Entscheidungen, die es erst in Stufe 2 gibt (dort hilft der Lehrer). */
+function neueEntscheidung(s: GameState): boolean {
+  const t = s.step.t;
+  return t === 'cardWindow' || t === 'reaction' || t === 'directorBonusOffer' || t === 'placeMutation' || t === 'chooseTransitionNumber';
+}
+
 function requests() {
-  return envs.map((e, i) => ({
-    env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(legalMask(e.s, e.pid, cfg.stufe)),
-    vp: victoryPoints(e.s, e.pid), target: e.s.settings.targetVP,
-  }));
+  return envs.map((e, i) => {
+    const mask = legalMask(e.s, e.pid, cfg.stufe);
+    return {
+      env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(mask),
+      vp: victoryPoints(e.s, e.pid), target: e.s.settings.targetVP,
+      ...(cfg.lehrer ? { lehrer: lehrerIndex(e.s, e.pid, mask), neu: cfg.stufe === 2 && neueEntscheidung(e.s) } : {}),
+    };
+  });
 }
 
 function send(o: unknown) { process.stdout.write(JSON.stringify(o) + '\n'); }
@@ -103,7 +140,7 @@ rl.on('line', (line) => {
   try {
     const msg = JSON.parse(line.replace(/^﻿/, ''));
     if (msg.cmd === 'init') {
-      cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', stufe: 1, gegner: 'regel', variante: 'original', ...msg };
+      cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', stufe: 1, gegner: 'regel', variante: 'original', lehrer: false, ...msg };
       gegnerNetz = cfg.gegner && cfg.gegner !== 'regel' ? JSON.parse(fs.readFileSync(cfg.gegner, 'utf8')) : null;
       rngState = (cfg.seed % 2147483646) + 1;
       seedCounter = 0;

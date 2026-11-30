@@ -70,6 +70,34 @@ class MLP:
         self.backward(d)
         return float(np.mean(fehler ** 2))
 
+    def trainiere_mit_marge(self, X, A, Y, AE, M, gewicht=1.0, marge=0.8, huber=1.0):
+        """TD-Schritt wie trainiere_aktionen PLUS der Demonstrations-Verlust aus DQfD
+        (Hester et al. 2018) fuer Zeilen mit Lehrerzug AE >= 0:
+
+            J_E = max_a [ Q(s,a) + l(AE, a) ] - Q(s, AE),   l = marge fuer a != AE, sonst 0
+
+        J_E ist 0, sobald der Lehrerzug um mindestens 'marge' besser bewertet wird als jeder andere
+        erlaubte Zug. Gradient: +1 auf den staerksten Konkurrenten, -1 auf den Lehrerzug.
+        """
+        Q = self.forward(X, merken=True)
+        idx = np.arange(len(A))
+        fehler = Q[idx, A] - Y
+        d = np.zeros_like(Q)
+        d[idx, A] = np.clip(fehler, -huber, huber) / len(A)
+        mit = AE >= 0
+        if gewicht > 0 and mit.any():
+            r = idx[mit]
+            ae = AE[mit]
+            plus = Q[r] + marge
+            plus[np.arange(len(r)), ae] -= marge
+            plus = np.where(M[r], plus, -np.inf)
+            konkurrent = plus.argmax(axis=1)
+            aktiv = konkurrent != ae
+            d[r[aktiv], konkurrent[aktiv]] += gewicht / len(A)
+            d[r[aktiv], ae[aktiv]] -= gewicht / len(A)
+        self.backward(d)
+        return float(np.mean(fehler ** 2))
+
     def kopiere_von(self, other):
         self.W = [w.copy() for w in other.W]
         self.b = [b.copy() for b in other.b]
