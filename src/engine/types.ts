@@ -114,7 +114,14 @@ export interface LogEntry {
   kind?: 'info' | 'dice' | 'card' | 'phase' | 'win' | 'bad';
 }
 
-export interface Settings { targetVP: number; tokensPerPlayer: number }
+/**
+ * Rule variants. minimal: no personal cards / treatments. basis2011: the simplified version from the
+ * 2011 manual (no transmission, no dendritic cells). original: the full 2011 rules.
+ */
+export type Variante = 'minimal' | 'basis2011' | 'original';
+export const VARIANTEN: Variante[] = ['minimal', 'basis2011', 'original'];
+
+export interface Settings { targetVP: number; tokensPerPlayer: number; variante?: Variante }
 
 export interface GameState {
   version: 1;

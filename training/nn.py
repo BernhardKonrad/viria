@@ -83,6 +83,36 @@ class MLP:
         self.W = [z[f'arr_{i}'] for i in range(k)]
         self.b = [z[f'arr_{k + i}'] for i in range(k)]
 
+    @staticmethod
+    def aus_json(pfad):
+        with open(pfad) as f:
+            d = json.load(f)
+        netz = MLP(d['sizes'])
+        netz.W = [np.array(w, np.float32) for w in d['W']]
+        netz.b = [np.array(b, np.float32) for b in d['b']]
+        return netz
+
+    def erweitert(self, neue_eingaben, neue_ausgaben, seed=0):
+        """Breiteres Netz, das sich anfangs GENAU wie dieses verhaelt (fuer Stufe 1 -> Stufe 2).
+
+        Neue Eingaben bekommen Gewicht 0 (sie aendern nichts, bis das Netz sie nutzen lernt).
+        Neue Ausgaben (Aktionen) bekommen kleine Zufallsgewichte und den Mittelwert der alten
+        Biases als Startwert, damit sie weder bevorzugt noch nie gewaehlt werden.
+        Die versteckten Schichten werden 1:1 uebernommen.
+        """
+        rng = np.random.default_rng(seed)
+        g = list(self.groessen)
+        neu = MLP((g[0] + neue_eingaben, *g[1:-1], g[-1] + neue_ausgaben), lr=self.lr, seed=seed)
+        neu.W = [w.copy() for w in self.W]
+        neu.b = [b.copy() for b in self.b]
+        neu.W[0] = np.vstack([self.W[0], np.zeros((neue_eingaben, g[1]), np.float32)])
+        letzte = self.W[-1]
+        neu.W[-1] = np.hstack([letzte, rng.normal(0, 0.01, (letzte.shape[0], neue_ausgaben)).astype(np.float32)])
+        neu.b[-1] = np.concatenate([self.b[-1], np.full(neue_ausgaben, self.b[-1].mean(), np.float32)])
+        neu.m = [np.zeros_like(p) for p in neu.W + neu.b]
+        neu.v = [np.zeros_like(p) for p in neu.W + neu.b]
+        return neu
+
     def exportiere_json(self, pfad, meta=None):
         """Gewichte fuer den Browser (src/engine/rl.ts, MLPWeights)."""
         daten = {

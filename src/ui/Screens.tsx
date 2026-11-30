@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { GIFT } from '../gift';
+import { VARIANTEN, type Variante } from '../engine/types';
 
 export const PALETTE = [
   { name: 'Purple', c: '#8e24aa' }, { name: 'Yellow', c: '#d9a400' }, { name: 'Blue', c: '#1f4fd1' },
@@ -7,8 +8,20 @@ export const PALETTE = [
 ];
 export const BOT_NAMES = ['Clade B', 'Clade C', 'Clade D', 'Clade A'];
 
-export interface Prefs { name: string; color: string; bots: number; targetVP: number; sound: boolean; speed: 'slow' | 'normal' | 'fast'; botLevel: 'classic' | 'neural' }
-export const DEFAULT_PREFS: Prefs = { name: GIFT.playerName, color: GIFT.playerColor, bots: 2, targetVP: 8, sound: true, speed: 'normal', botLevel: 'classic' };
+export interface Prefs {
+  name: string; color: string; bots: number; targetVP: number; sound: boolean; speed: 'slow' | 'normal' | 'fast';
+  botLevel: 'classic' | 'neural'; variante: Variante;
+}
+export const DEFAULT_PREFS: Prefs = {
+  name: GIFT.playerName, color: GIFT.playerColor, bots: 2, targetVP: 8, sound: true, speed: 'normal',
+  botLevel: 'classic', variante: 'original',
+};
+
+export const VARIANTEN_INFO: Record<Variante, { titel: string; text: string }> = {
+  minimal: { titel: 'Minimal', text: 'No personal cards and no treatments — pure strategy.' },
+  basis2011: { titel: 'Basic 2011', text: 'The simplified version from the 2011 manual: no transmission, no dendritic cells.' },
+  original: { titel: 'Original', text: 'The full 2011 rules with all 48 cards.' },
+};
 
 export function StartScreen({ canContinue, onContinue, onNew, onDedication, onPhotos, onRules }: {
   canContinue: boolean; onContinue: () => void; onNew: () => void; onDedication: () => void; onPhotos: () => void; onRules: () => void;
@@ -62,14 +75,24 @@ export function Photos({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Setup({ prefs, onStart, onBack, neuralInfo }: {
-  prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void; neuralInfo: string | null;
+export function Setup({ prefs, onStart, onBack, neuralInfoFor }: {
+  prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void; neuralInfoFor: (v: Variante) => string | null;
 }) {
-  const [p, setP] = useState(prefs);
+  const [p, setP] = useState<Prefs>({ ...prefs, variante: prefs.variante ?? 'original' });
+  const neuralInfo = neuralInfoFor(p.variante);
+  const brainOk = p.botLevel === 'classic' || !!neuralInfo;
   return (
     <div className="screen" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
       <div style={{ width: 'min(520px, 100%)' }}>
         <h1 className="logo" style={{ fontSize: 36 }}>New game</h1>
+        <label className="field-label">Variant</label>
+        <div className="seg">
+          {VARIANTEN.map((v) => (
+            <button key={v} className={`btn ${p.variante === v ? 'on' : ''}`} onClick={() => setP({ ...p, variante: v })}>
+              {VARIANTEN_INFO[v].titel}<small>{VARIANTEN_INFO[v].text}</small>
+            </button>
+          ))}
+        </div>
         <label className="field-label">Your name</label>
         <input className="text-input" value={p.name} maxLength={16} onChange={(e) => setP({ ...p, name: e.target.value })} />
         <label className="field-label">Your virus strain</label>
@@ -86,7 +109,7 @@ export function Setup({ prefs, onStart, onBack, neuralInfo }: {
         <div className="seg">
           <button className={`btn ${p.botLevel === 'classic' ? 'on' : ''}`} onClick={() => setP({ ...p, botLevel: 'classic' })}>Classic<small>hand-written rules</small></button>
           <button className={`btn ${p.botLevel === 'neural' ? 'on' : ''}`} disabled={!neuralInfo} onClick={() => setP({ ...p, botLevel: 'neural' })}>
-            Neural<small>{neuralInfo ?? 'no trained model yet'}</small>
+            Neural<small>{neuralInfo ?? 'not trained for this variant yet'}</small>
           </button>
         </div>
         <label className="field-label">Victory points to win</label>
@@ -99,7 +122,7 @@ export function Setup({ prefs, onStart, onBack, neuralInfo }: {
         </div>
         <div className="btn-row" style={{ marginTop: 14 }}>
           <button className="btn ghost" onClick={onBack}>Back</button>
-          <button className="btn primary" onClick={() => onStart({ ...p, name: p.name.trim() || 'You' })}>Start infection</button>
+          <button className="btn primary" onClick={() => onStart({ ...p, name: p.name.trim() || 'You', botLevel: brainOk ? p.botLevel : 'classic' })}>Start infection</button>
         </div>
       </div>
     </div>

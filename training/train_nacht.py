@@ -26,7 +26,7 @@ import numpy as np
 
 from nn import MLP
 from replay import ReplayBuffer
-from train_dqn import berechne_ziel, maskiere, MODELL_APP
+from train_dqn import berechne_ziel, maskiere
 from viria_env import MehrereProzesse
 
 HIER = os.path.dirname(os.path.abspath(__file__))
@@ -76,10 +76,11 @@ def lade_checkpoint(pfad, online, target):
     return stand
 
 
-def bewerte(online, prozesse, spiele, spieler, seed):
-    """Ein Netz-Spieler (Sitz 0, gierig) gegen Regel-Bots. Siegquote und mittlere Rundenzahl."""
+def bewerte(online, prozesse, spiele, spieler, seed, stufe=1, gegner='regel', variante='original'):
+    """Ein Netz-Spieler (Sitz 0, gierig) gegen Regel-Bots oder ein gespeichertes Netz.
+    Siegquote und mittlere Rundenzahl."""
     envs = max(1, min(32, spiele // prozesse))
-    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner=[0])
+    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner=[0], stufe=stufe, gegner=gegner, variante=variante)
     anfragen, _ = env.reset()
     siege, runden = 0, []
     while len(runden) < spiele:
@@ -114,8 +115,14 @@ def main():
     p.add_argument('--bewerte-minuten', type=float, default=20)
     p.add_argument('--bewertungs-spiele', type=int, default=300, help='je Spielerzahl')
     p.add_argument('--neu', action='store_true', help='Checkpoint ignorieren und neu beginnen')
-    p.add_argument('--ohne-app-export', action='store_true', help='bestes Modell NICHT nach public/models kopieren')
+    p.add_argument('--ohne-app-export', action='store_true', help='(veraltet, ohne Wirkung: es wird nie in die App exportiert)')
+    p.add_argument('--variante', choices=['minimal', 'basis2011', 'original'], default='original',
+                   help='Spielvariante (Trainings- und Bewertungspartien)')
     p.add_argument('--seed', type=int, default=0)
+    p.add_argument('--stufe', type=int, choices=[1, 2], default=1,
+                   help='1: Netz trifft die Kernentscheidungen, 2: alle Entscheidungen (inkl. Karten)')
+    p.add_argument('--start-modell', help='Modell-JSON als Startpunkt (z.B. Stufe-1-Netz fuer Stufe 2: wird verbreitert)')
+    p.add_argument('--vergleichs-modell', help='Modell-JSON, gegen das zusaetzlich gemessen wird (z.B. das Stufe-1-Netz)')
     a = p.parse_args()
 
     ordner = os.path.join(HIER, 'ergebnisse', a.name)
@@ -124,23 +131,33 @@ def main():
     ckpt = os.path.join(ordner, 'checkpoint.npz')
     ende = datetime.now() + timedelta(hours=a.stunden)
 
-    env = MehrereProzesse(a.prozesse, a.envs, spieler=[2, 3, 4], seed=a.seed + int(time.time()) % 10000)
+    env = MehrereProzesse(a.prozesse, a.envs, spieler=[2, 3, 4], seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante)
     anfragen, _ = env.reset()
     obs_dim, n_akt = env.obs_dim, env.n_aktionen
-    groessen = (obs_dim, *[int(x) for x in a.schichten.split(',')], n_akt)
+    start = MLP.aus_json(a.start_modell) if a.start_modell else None
+    versteckt = list(start.groessen[1:-1]) if start else [int(x) for x in a.schichten.split(',')]
+    groessen = (obs_dim, *versteckt, n_akt)
     online, target = MLP(groessen, lr=a.lr, seed=a.seed), MLP(groessen, seed=a.seed)
-    target.kopiere_von(online)
     stand = dict(spiele=0, gradschritte=0, sekunden=0.0, beste=-9.0, groessen=list(groessen))
-    if os.path.exists(ckpt) and not a.neu:
-        alt = lade_checkpoint(ckpt, online, target)
-        if alt.get('groessen') != list(groessen):
-            log(f'Checkpoint hat andere Netzgroesse {alt.get("groessen")} – starte neu (oder --schichten anpassen)')
-            target.kopiere_von(online)
-        else:
-            stand.update(alt)
-            log(f'Fortsetzung: {stand["spiele"]} Partien, {stand["gradschritte"]} Gradientenschritte bisher')
+    ckpt_groessen = json.loads(str(np.load(ckpt)['stand'])).get('groessen') if os.path.exists(ckpt) and not a.neu else None
+    if ckpt_groessen == list(groessen):
+        stand.update(lade_checkpoint(ckpt, online, target))
+        log(f'Fortsetzung: {stand["spiele"]} Partien, {stand["gradschritte"]} Gradientenschritte bisher')
     else:
-        log('Neuer Lauf')
+        if ckpt_groessen:
+            log(f'Checkpoint hat andere Netzgroesse {ckpt_groessen} – wird nicht fortgesetzt')
+        if start:
+            neu_in, neu_out = obs_dim - start.groessen[0], n_akt - start.groessen[-1]
+            if neu_in < 0 or neu_out < 0:
+                raise SystemExit(f'Startmodell {start.groessen} ist groesser als die Umgebung ({obs_dim}, {n_akt})')
+            online = start.erweitert(neu_in, neu_out, seed=a.seed)
+            online.lr = a.lr
+            log(f'Startpunkt: {a.start_modell} {start.groessen} -> {online.groessen} '
+                f'(+{neu_in} Merkmale, +{neu_out} Aktionen; verhaelt sich anfangs wie das alte Netz)')
+        else:
+            log('Neuer Lauf')
+        target = MLP(groessen, seed=a.seed)
+        target.kopiere_von(online)
     log(f'Netz {groessen}, {a.prozesse} Prozesse x {a.envs} Partien, Ende spaetestens {ende:%H:%M}')
 
     puffer = ReplayBuffer(a.puffer, obs_dim, n_akt, seed=a.seed)
@@ -171,10 +188,18 @@ def main():
         stand['sekunden'] = sek0 + time.time() - t_start
         ergebnis = {}
         for n in (2, 3, 4):
-            q, r = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=4242 + n)
+            q, r = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=4242 + n, stufe=a.stufe, variante=a.variante)
             ergebnis[f'sieg_{n}sp'] = round(q, 3)
             ergebnis[f'runden_{n}sp'] = round(r, 1)
         guete = sum(ergebnis[f'sieg_{n}sp'] - 1 / n for n in (2, 3, 4)) / 3
+        if a.vergleichs_modell:
+            # zusaetzlich gegen das gespeicherte Netz (z.B. Stufe 1) – die ehrlichere Messlatte
+            for n in (2, 3):
+                q, _ = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=5252 + n, stufe=a.stufe,
+                               gegner=a.vergleichs_modell, variante=a.variante)
+                ergebnis[f'vs_modell_{n}sp'] = round(q, 3)
+            guete_modell = sum(ergebnis[f'vs_modell_{n}sp'] - 1 / n for n in (2, 3)) / 2
+            guete = (guete + guete_modell) / 2
         zeile = dict(spiele=stand['spiele'], stunden=round(stand['sekunden'] / 3600, 2), gradschritte=stand['gradschritte'],
                      eps=round(eps, 3), verlust=round(float(np.mean(verluste[-2000:])) if verluste else 0, 5),
                      **ergebnis, vorsprung=round(guete, 3))
@@ -189,11 +214,8 @@ def main():
             stand['beste'] = guete
             meta = dict(spiele=stand['spiele'], stunden=zeile['stunden'], vorsprung=round(guete, 3),
                         **{k: v for k, v in ergebnis.items() if k.startswith('sieg')},
-                        algorithmus='Double-DQN Self-Play, Stufe 1', erstellt=f'{datetime.now():%Y-%m-%d %H:%M}')
+                        variante=a.variante, stufe=a.stufe, algorithmus=f'Double-DQN Self-Play, Stufe {a.stufe}', erstellt=f'{datetime.now():%Y-%m-%d %H:%M}')
             online.exportiere_json(os.path.join(ordner, 'bestes.json'), meta=meta)
-            if not a.ohne_app_export:
-                os.makedirs(os.path.dirname(MODELL_APP), exist_ok=True)
-                shutil.copyfile(os.path.join(ordner, 'bestes.json'), MODELL_APP)
             log(f'  -> neues bestes Modell (Vorsprung vor Zufall {guete:+.3f}) exportiert')
         speichere_checkpoint(ckpt, online, target, stand)
         t_bewertung = time.time()
@@ -231,8 +253,8 @@ def main():
     finally:
         env.close()
         wach_bleiben(False)
-    ziel = os.path.join(ordner, 'bestes.json') if a.ohne_app_export else MODELL_APP
-    log(f'Fertig. {stand["spiele"]} Partien insgesamt. Bestes Modell: {ziel}')
+    log(f'Fertig. {stand["spiele"]} Partien insgesamt. Bestes Modell: {os.path.join(ordner, "bestes.json")}')
+    log(f'In die App uebernehmen:  python training/modell_uebernehmen.py {os.path.join(ordner, "bestes.json")} {a.variante}')
 
 
 if __name__ == '__main__':

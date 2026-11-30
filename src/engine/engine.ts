@@ -1,7 +1,7 @@
 import { CARD_DEFS, RESISTANCE_COST, ALL_KINDS } from './cards';
 import type {
   Action, ActiveCard, BubblePhase, Card, CardArgs, CardKind, GameState, LogEntry, MutationAlloc,
-  PhaseName, Player, PlayerId, ResistanceType, StackEntry,
+  PhaseName, Player, PlayerId, ResistanceType, StackEntry, Variante,
 } from './types';
 import { BUBBLES } from './types';
 
@@ -148,13 +148,20 @@ export interface NewGameOptions {
   players: { name: string; color: string; isBot: boolean }[];
   seed?: number;
   targetVP?: number;
+  variante?: Variante;
 }
+
+// ---------------------------------------------------------------- variants
+export const varianteOf = (s: GameState): Variante => s.settings.variante ?? 'original';
+export const hatKarten = (s: GameState) => varianteOf(s) !== 'minimal';
+export const hatTransmission = (s: GameState) => varianteOf(s) !== 'basis2011';
+export const hatDendriten = (s: GameState) => varianteOf(s) !== 'basis2011';
 
 export function newGame(o: NewGameOptions): GameState {
   if (o.players.length < 2 || o.players.length > 4) fail('2–4 players');
   const s: GameState = {
     version: 1,
-    settings: { targetVP: o.targetVP ?? 8, tokensPerPlayer: 35 },
+    settings: { targetVP: o.targetVP ?? 8, tokensPerPlayer: 35, variante: o.variante ?? 'original' },
     players: o.players.map((p, i) => ({
       id: i, name: p.name, color: p.color, isBot: p.isBot,
       house: 7, dcBlood: 0, dcLymph: 0, infected: 1, productive: 1, latent: 1, transmitted: 0,
@@ -166,8 +173,10 @@ export function newGame(o: NewGameOptions): GameState {
     rng: (o.seed ?? Math.floor(Math.random() * 2 ** 31)) | 0,
     nextId: 1, log: [], lastPhase: null,
   };
-  for (const k of ALL_KINDS) for (let i = 0; i < CARD_DEFS[k].count; i++) s.deck.push({ id: s.nextId++, kind: k });
-  shuffle(s, s.deck);
+  if (hatKarten(s)) {
+    for (const k of ALL_KINDS) for (let i = 0; i < CARD_DEFS[k].count; i++) s.deck.push({ id: s.nextId++, kind: k });
+    shuffle(s, s.deck);
+  }
   log(s, `A new infection begins. ${s.players.length} virus strains compete in one host.`, { kind: 'phase' });
   const order = seatOrder(s, 0).reverse();
   s.step = { t: 'chooseTransitionNumber', order, idx: 0 };
@@ -684,11 +693,12 @@ function removeActive(s: GameState, ac: ActiveCard, why: 'nullified' | 'used') {
 
 // ---------------------------------------------------------------- phases
 export function phaseBlocked(s: GameState, phase: PhaseName): boolean {
-  return phase === 'transmission' && hasActive(s, 'prep');
+  return phase === 'transmission' && (!hatTransmission(s) || hasActive(s, 'prep'));
 }
 
 function choosePhase(s: GameState, phase: PhaseName) {
   if (!PHASE_LABEL[phase]) fail('Unknown phase');
+  if (phase === 'transmission' && !hatTransmission(s)) fail('There is no transmission in this variant');
   if (phaseBlocked(s, phase)) fail('Transmission is blocked by Pre-Exposure Prophylaxis');
   s.lastPhase = phase;
   log(s, `${nm(s, s.director)} chooses the ${PHASE_LABEL[phase]} phase.`, { player: s.director, kind: 'phase' });
@@ -814,6 +824,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         return consumeAction(s, free);
       }
       if (a.type === 'loadDC') {
+        if (!hatDendriten(s)) fail('There are no dendritic cells in this variant');
         if (rti) fail('Blocked by the Reverse-Transcriptase Inhibitor');
         if (![4, 8, 12].includes(a.amount) || (a.amount === 12 && !dir)) fail('Load 4 or 8 (director: 12)');
         if (p.house < a.amount) fail('Not enough viruses in your house');

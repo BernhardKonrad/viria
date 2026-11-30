@@ -74,6 +74,8 @@ def starten(a):
         befehl = [sys.executable, os.path.join(HIER, 'pack.py'), '--ziel', zip_pfad]
         if a.checkpoint:
             befehl += ['--checkpoint', a.checkpoint]
+        if a.start_modell:
+            befehl += ['--modell', a.start_modell]
         subprocess.run(befehl, check=True)
         ds = os.path.join(tmp, 'dataset')
         with zipfile.ZipFile(zip_pfad) as z:
@@ -88,6 +90,9 @@ def starten(a):
             print('Lege privates Dataset an ...')
             kaggle('datasets', 'create', '-p', ds, '--dir-mode', 'zip')
         # 2) Kernel (Script), der kaggle_start.py aufruft
+        extra = ['--name', a.name, '--stufe', str(a.stufe), '--variante', a.variante]
+        if a.start_modell:
+            extra += ['--start-modell', 'start_modell.json', '--vergleichs-modell', 'start_modell.json']
         kd = os.path.join(tmp, 'kernel')
         os.makedirs(kd)
         with open(os.path.join(kd, 'run.py'), 'w', encoding='utf-8') as f:
@@ -99,7 +104,7 @@ def starten(a):
                 '    if k: break\n'
                 '    time.sleep(10)\n'
                 "if not k: sys.exit('kaggle_start.py nicht gefunden - ist das Dataset verknuepft?')\n"
-                f"sys.exit(subprocess.run([sys.executable, '-u', k[0], '--stunden', '{a.stunden}']).returncode)\n")
+                f"sys.exit(subprocess.run([sys.executable, '-u', k[0], '--stunden', '{a.stunden}'] + {extra!r}).returncode)\n")
         meta = {
             'id': f'{u}/{KERNEL}', 'title': 'Viria Training Run', 'code_file': 'run.py',
             'language': 'python', 'kernel_type': 'script', 'is_private': True,
@@ -119,8 +124,8 @@ def status(_):
     print(kaggle('kernels', 'status', f'{benutzer()}/{KERNEL}').stdout.strip())
 
 
-def holen(_):
-    ziel = os.path.join(TRAINING, 'ergebnisse', 'kaggle')
+def holen(a):
+    ziel = os.path.join(TRAINING, 'ergebnisse', a.name)
     os.makedirs(ziel, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         kaggle('kernels', 'output', f'{benutzer()}/{KERNEL}', '-p', tmp, '--force')
@@ -145,7 +150,12 @@ if __name__ == '__main__':
     s = sp.add_parser('starten')
     s.add_argument('--stunden', type=float, default=11.0)
     s.add_argument('--checkpoint', help='lokalen Lauf fortsetzen, z.B. "nacht" oder "kaggle"')
+    s.add_argument('--stufe', type=int, choices=[1, 2], default=1)
+    s.add_argument('--variante', choices=['minimal', 'basis2011', 'original'], default='original')
+    s.add_argument('--start-modell', help='Modell-JSON als Startpunkt und Vergleich (Stufe 2: das Stufe-1-Netz)')
+    s.add_argument('--name', default='kaggle', help='Ergebnisordner auf Kaggle (z.B. kaggle2 fuer Stufe 2)')
     sp.add_parser('status')
-    sp.add_parser('holen')
+    h = sp.add_parser('holen')
+    h.add_argument('--name', default='kaggle', help='lokaler Ergebnisordner unter training/ergebnisse/')
     a = p.parse_args()
     {'einrichten': einrichten, 'starten': starten, 'status': status, 'holen': holen}[a.befehl](a)

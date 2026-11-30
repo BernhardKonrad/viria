@@ -109,6 +109,34 @@ describe('rules', () => {
   });
 });
 
+describe('variants', () => {
+  it('minimal has no cards at all', () => {
+    let s = newGame({ seed: 4, variante: 'minimal', players: Array.from({ length: 3 }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+    expect(s.deck.length).toBe(0);
+    for (let k = 0; k < 20000 && s.step.t !== 'gameOver'; k++) {
+      const m = nextBotMove(s)!;
+      s = applyAction(s, m.pid, m.action);
+      expect(s.players.every((p) => p.hand.length === 0)).toBe(true);
+    }
+    expect(s.step.t).toBe('gameOver');
+  });
+
+  it('basis 2011 has no transmission and no dendritic cells', () => {
+    let s = newGame({ seed: 6, variante: 'basis2011', players: Array.from({ length: 2 }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+    s = setup(s);
+    while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });
+    expect(canApply(s, s.director, { type: 'choosePhase', phase: 'transmission' })).toBe(false);
+    s = act(s, s.director, { type: 'choosePhase', phase: 'attack' });
+    expect(canApply(s, waitingOn(s)[0], { type: 'loadDC', amount: 4 })).toBe(false);
+    for (let k = 0; k < 20000 && s.step.t !== 'gameOver'; k++) {
+      const m = nextBotMove(s)!;
+      s = applyAction(s, m.pid, m.action);
+      expect(s.players.every((p) => p.transmitted === 0 && p.dcBlood === 0 && p.dcLymph === 0)).toBe(true);
+    }
+    expect(s.step.t).toBe('gameOver');
+  });
+});
+
 describe('simulation', () => {
   it('plays 120 complete all-bot games without errors, stalls or token leaks', () => {
     let finished = 0;

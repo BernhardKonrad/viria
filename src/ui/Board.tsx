@@ -1,5 +1,5 @@
 import type { GameState, PlayerId } from '../engine/types';
-import { hasActive, liveSupers } from '../engine/engine';
+import { hasActive, hatDendriten, hatTransmission, liveSupers } from '../engine/engine';
 
 export type FieldKey =
   | 'dcb' | 'dcl' | 'infected' | 'prod' | 'latent' | 'transmitted' | 'superv'
@@ -59,8 +59,9 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
   const supersAt = (loc: 'front' | 'infected' | 'productive') => (pid: PlayerId) =>
     liveSupers(s.players[pid]).filter((v) => v.location === loc).length;
 
+  const aus = (k: FieldKey) => ((k === 'dcb' || k === 'dcl') && !hatDendriten(s)) || (k === 'transmitted' && !hatTransmission(s));
   const field = (k: FieldKey, area: string, title: string, children?: React.ReactNode, big = false) => (
-    <div className={`field ${big ? 'big' : ''}`} style={{ gridArea: area }} onClick={() => onHint(k)}>
+    <div className={`field ${big ? 'big' : ''} ${aus(k) ? 'aus' : ''}`} style={{ gridArea: area }} onClick={() => onHint(k)}>
       {ART[k] && <div className="art" style={{ backgroundImage: `url(${ART[k]})` }} />}
       <h3>{title}</h3>
       {children}
@@ -83,7 +84,7 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
       {field('dcb', 'dcb', 'Dendritic cells in blood', <Tokens s={s} get={(i) => s.players[i].dcBlood} />)}
       {panel('attack', 'attack', 'Attack',
         <>
-          <div className="rules"><b>1·3·6·10</b> viruses → <b>13·10·6·3+</b><br />🎬 +3 · ⓜ +1 · or use dendritic cells</div>
+          <div className="rules"><b>1·3·6·10</b> viruses → <b>13·10·6·3+</b><br />🎬 +3 · ⓜ +1{hatDendriten(s) ? ' · or use dendritic cells' : ''}</div>
           <Bubbles s={s} bubble="attack" />
         </>, hasActive(s, 'rti') ? 'Reverse-Transcriptase Inhibitor: −5' : undefined)}
       {field('prod', 'prod', 'Productive T-Cells',
@@ -117,7 +118,7 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
         <>
           <div className="rules">secret auction to transmit 1 virus<br />🎬 bids last · ⓜ +1 on bid</div>
           <Bubbles s={s} bubble="transmission" />
-        </>, hasActive(s, 'prep') ? 'Pre-Exposure Prophylaxis' : undefined)}
+        </>, !hatTransmission(s) ? 'not in Basic 2011' : hasActive(s, 'prep') ? 'Pre-Exposure Prophylaxis' : undefined)}
       {field('transmitted', 'transmitted', 'Transmitted Viruses', <Tokens s={s} get={(i) => s.players[i].transmitted} />)}
       {field('latent', 'latent', 'Latent T-Cells', <Tokens s={s} get={(i) => s.players[i].latent} />, true)}
       {field('superv', 'superv', 'Super Viruses',

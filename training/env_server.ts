@@ -1,7 +1,8 @@
 // Gym-like environment server for Python. Runs many Viria games in parallel and speaks
-// JSON lines over stdin/stdout. Bundled with esbuild (see training/README.md).
+// JSON lines over stdin/stdout. Bundled with esbuild (npm run build:env).
 //
-//   -> {"cmd":"init","envs":64,"players":3,"targetVP":8,"seed":1,"learners":"all"|[0]}
+//   -> {"cmd":"init","envs":64,"players":3,"targetVP":8,"seed":1,"learners":"all"|[0],
+//       "stufe":1|2, "gegner":"regel"|"<pfad zu einem Modell.json>"}
 //   <- {"obsSize":..,"nActions":..,"actionNames":[..]}  then a "requests" message
 //   -> {"cmd":"step","actions":[a_env0, a_env1, ...]}     (one action per pending request)
 //   <- {"requests":[{env,pid,obs,mask,vp}...],"ended":[{env,rewards,winner,vp,rounds}...]}
@@ -9,22 +10,29 @@
 // Every env always has exactly one pending decision for a learner seat. Finished games are
 // reported in "ended" (before that env's new request) and restarted automatically.
 // learners = "all": self-play, every seat is the network. learners = [0]: seat 0 is the
-// network, all other seats are the rule bot (used to MEASURE strength).
+// network, all other seats are the opponent ("gegner"): the rule bot, or a saved network.
+import * as fs from 'node:fs';
 import * as readline from 'node:readline';
 import { applyAction, newGame, victoryPoints } from '../src/engine/engine';
-import { chooseBotAction } from '../src/engine/bot';
-import { ACTIONS, ACTION_NAMES, N_ACTIONS, OBS_SIZE, legalMask, nextDecision, observe } from '../src/engine/rl';
-import type { GameState, PlayerId } from '../src/engine/types';
+import {
+  ACTION_NAMES, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
+  stufeOf, type MLPWeights, type Stufe,
+} from '../src/engine/rl';
+import type { Action, GameState, PlayerId, Variante } from '../src/engine/types';
 
 interface Env { s: GameState; pid: PlayerId; seed: number }
-interface Config { envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | number[] }
+interface Config {
+  envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | number[];
+  stufe: Stufe; gegner: string; variante: Variante;
+}
 
 let cfg: Config;
 let envs: Env[] = [];
 let seedCounter = 0;
 let rngState = 1;
+let gegnerNetz: MLPWeights | null = null;
 const rnd = () => { rngState = (rngState * 16807) % 2147483647; return rngState / 2147483647; };
-const MAX_DECISIONS = 6000;
+const MAX_DECISIONS = 8000;
 
 const isLearner = (pid: PlayerId) => cfg.learners === 'all' || cfg.learners.includes(pid);
 
@@ -32,7 +40,7 @@ function freshGame(): { s: GameState; seed: number } {
   const seed = cfg.seed * 1_000_003 + seedCounter++;
   const n = Array.isArray(cfg.players) ? cfg.players[seed % cfg.players.length] : cfg.players;
   const s = newGame({
-    seed, targetVP: cfg.targetVP,
+    seed, targetVP: cfg.targetVP, variante: cfg.variante,
     players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })),
   });
   return { s, seed };
@@ -40,13 +48,27 @@ function freshGame(): { s: GameState; seed: number } {
 
 function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
 
+/** Move of a non-learner seat for a decision that is "core" in this stage. */
+function gegnerZug(s: GameState, pid: PlayerId): Action {
+  if (!gegnerNetz) return ruleMoveFor(s, pid, rnd);
+  // a saved network as opponent: it decides what its own stage covers, the rule bot the rest
+  const st = s.step;
+  if (stufeOf(gegnerNetz) === 2) return neuralAction(gegnerNetz, s, pid);
+  const kern = st.t === 'phaseTurn' || st.t === 'transmission' || (st.t === 'cardWindow' && pid === s.director);
+  if (st.t === 'cardWindow') {
+    const regel = ruleMoveFor(s, pid, rnd);
+    if (regel.type === 'playCard' || pid !== s.director) return regel;
+  }
+  return kern ? neuralAction(gegnerNetz, s, pid) : ruleMoveFor(s, pid, rnd);
+}
+
 interface Ended { env: number; rewards: number[]; winner: number; vp: number[]; rounds: number; players: number }
 
-/** Advance until a learner core decision is pending. Restarts finished games. */
+/** Advance until a learner decision is pending. Restarts finished games. */
 function advance(i: number, ended: Ended[]) {
   let e = envs[i];
   for (let guard = 0; ; guard++) {
-    const d = nextDecision(e.s, rnd);
+    const d = nextDecision(e.s, rnd, cfg.stufe);
     if (d.kind === 'over' || guard > MAX_DECISIONS) {
       const st = e.s.step;
       const winner = st.t === 'gameOver' ? st.winner : -1;
@@ -61,7 +83,7 @@ function advance(i: number, ended: Ended[]) {
       continue;
     }
     if (d.kind === 'core' && isLearner(d.pid)) { e.pid = d.pid; return; }
-    const action = d.kind === 'auto' ? d.action : chooseBotAction(e.s, d.pid, rnd)!;
+    const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid);
     e.s = applyAction(e.s, d.pid, action);
     trim(e.s);
   }
@@ -69,7 +91,7 @@ function advance(i: number, ended: Ended[]) {
 
 function requests() {
   return envs.map((e, i) => ({
-    env: i, pid: e.pid, obs: observe(e.s, e.pid), mask: Array.from(legalMask(e.s, e.pid)),
+    env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(legalMask(e.s, e.pid, cfg.stufe)),
     vp: victoryPoints(e.s, e.pid), target: e.s.settings.targetVP,
   }));
 }
@@ -81,19 +103,22 @@ rl.on('line', (line) => {
   try {
     const msg = JSON.parse(line.replace(/^﻿/, ''));
     if (msg.cmd === 'init') {
-      cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', ...msg };
+      cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', stufe: 1, gegner: 'regel', variante: 'original', ...msg };
+      gegnerNetz = cfg.gegner && cfg.gegner !== 'regel' ? JSON.parse(fs.readFileSync(cfg.gegner, 'utf8')) : null;
       rngState = (cfg.seed % 2147483646) + 1;
       seedCounter = 0;
       envs = [];
       const ended: Ended[] = [];
       for (let i = 0; i < cfg.envs; i++) { const g = freshGame(); envs.push({ s: g.s, seed: g.seed, pid: -1 }); advance(i, ended); }
-      send({ obsSize: OBS_SIZE, nActions: N_ACTIONS, actionNames: ACTION_NAMES });
+      send({ obsSize: obsSize(cfg.stufe), nActions: nActions(cfg.stufe), actionNames: ACTION_NAMES.slice(0, nActions(cfg.stufe)) });
       send({ requests: requests(), ended: [] });
     } else if (msg.cmd === 'step') {
       const ended: Ended[] = [];
       msg.actions.forEach((a: number, i: number) => {
         const e = envs[i];
-        e.s = applyAction(e.s, e.pid, ACTIONS[a]);
+        const action = toAction(e.s, e.pid, a);
+        if (!action) throw new Error(`illegal action ${a} (${ACTION_NAMES[a]}) for env ${i}`);
+        e.s = applyAction(e.s, e.pid, action);
         trim(e.s);
         advance(i, ended);
       });

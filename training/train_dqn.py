@@ -31,7 +31,7 @@ from viria_env import VieleViria
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 ERG = os.path.join(HIER, 'ergebnisse')
-MODELL_APP = os.path.join(HIER, '..', 'public', 'models', 'viria-dqn.json')
+MODELL_APP = os.path.join(ERG, 'bestes.json')   # in die App kommt ein Modell nur per modell_uebernehmen.py
 
 
 def maskiere(Q, M):

@@ -1,9 +1,11 @@
 // Reinforcement-learning interface to the Viria engine.
 //
-// The learning agent decides the CORE decisions (phase choice as director, all actions inside
-// a phase, transmission bids). Everything else (personal cards, Protection, mutation placement,
-// transition number, Director's Bonus) is still handled by the rule bot — stage 2 can move
-// more decisions over.
+// Stage 1: the network makes the CORE decisions (phase choice as director, all actions inside a
+//          phase, transmission bids); cards, Protection, mutation placement, transition number and
+//          Director's Bonus stay with the rule bot. 170 features, 42 actions.
+// Stage 2: the network makes EVERY decision. 229 features, 120 actions.
+//          Everything new is APPENDED: the first 170 features and the first 42 actions are exactly
+//          those of stage 1, so a stage-1 network can be widened and used as a starting point.
 //
 // Shared by the Node training server (training/env_server.ts) and the in-app NeuralBot, so the
 // observation the network sees is identical in training and in the game.
@@ -12,13 +14,16 @@ import {
   canApply, hasActive, liveSupers, mutTotal, supply, victoryPoints, waitingOn,
 } from './engine';
 import { chooseBotAction, chooseCardPlay, nextBotMove } from './bot';
-import type { Action, GameState, PhaseName, PlayerId } from './types';
+import type { Action, CardArgs, CardKind, GameState, MutationAlloc, PhaseName, PlayerId, ResistanceType } from './types';
 import { BUBBLES } from './types';
+
+export type Stufe = 1 | 2;
 
 // ---------------------------------------------------------------- action catalogue
 const PHASES: PhaseName[] = ['attack', 'transition', 'production', 'transmission', 'superVirus'];
 export const MAX_BID = 15;
 
+/** Stage-1 actions: fixed engine actions. */
 export const ACTIONS: Action[] = [
   ...PHASES.map((phase): Action => ({ type: 'choosePhase', phase })),              // 0-4
   ...([1, 3, 6, 10] as const).map((size): Action => ({ type: 'attackDirect', size })), // 5-8
@@ -39,22 +44,190 @@ export const ACTIONS: Action[] = [
   { type: 'secondAuction', yes: true },                                             // 40
   { type: 'secondAuction', yes: false },                                            // 41
 ];
-export const N_ACTIONS = ACTIONS.length;
-export const ACTION_NAMES = ACTIONS.map((a) => JSON.stringify(a).replace(/[{}"]/g, '').replace(/type:/, ''));
+export const N_ACTIONS_1 = ACTIONS.length; // 42
+
+/** Stage-2 extra actions. Targets are RELATIVE seats (1 = next player after me, ...). */
+type Ext =
+  | { t: 'card'; kind: CardKind; rel?: number; size?: number; takeover?: 'alle' | 'verteilt'; res?: ResistanceType;
+      prot?: 'gegen-mich' | 'positiv' | 'behandlung' }
+  | { t: 'pass' }
+  | { t: 'react'; yes: boolean }
+  | { t: 'bonus'; use: boolean }
+  | { t: 'mutation'; w: [number, number, number, number]; name: string }
+  | { t: 'tz'; n: number };
+
+const EXT: Ext[] = [
+  // 42-47 cards without arguments
+  ...(['rebound', 'latency', 'infection', 'posAttack', 'posProduction', 'directorBonus'] as CardKind[]).map((kind): Ext => ({ t: 'card', kind })),
+  // 48-53 negative mutations on the player 1/2/3 seats after me
+  ...[1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'negAttack', rel })),
+  ...[1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'negProduction', rel })),
+  // 54-57 spontaneous activation (0 = my own latent cell)
+  ...[0, 1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'activation', rel })),
+  // 58-60 remove a super virus of the player 1/2/3 seats after me
+  ...[1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'removeSuper', rel })),
+  // 61-72 superinfection: target seat x attack size
+  ...[1, 2, 3].flatMap((rel) => [1, 3, 6, 10].map((size): Ext => ({ t: 'card', kind: 'superinfection', rel, size }))),
+  // 73-76 virus takeover: all 4 from one player, or spread
+  ...[1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'takeover', rel, takeover: 'alle' })),
+  { t: 'card', kind: 'takeover', takeover: 'verteilt' },
+  // 77-79 resistance mutation
+  ...(['infected', 'house', 'latent'] as ResistanceType[]).map((res): Ext => ({ t: 'card', kind: 'resistance', res })),
+  // 80-84 protection against an ACTIVE card
+  { t: 'card', kind: 'protection', prot: 'gegen-mich' },
+  ...[1, 2, 3].map((rel): Ext => ({ t: 'card', kind: 'protection', prot: 'positiv', rel })),
+  { t: 'card', kind: 'protection', prot: 'behandlung' },
+  // 85 done with cards for now (non-director in the card window)
+  { t: 'pass' },
+  // 86-87 Protection reaction to a card just played
+  { t: 'react', yes: true }, { t: 'react', yes: false },
+  // 88-89 Director's Bonus token
+  { t: 'bonus', use: true }, { t: 'bonus', use: false },
+  // 90-99 mutation placement profiles (attack, transition, production, transmission)
+  { t: 'mutation', w: [1, 0, 0, 0], name: 'alles Angriff' },
+  { t: 'mutation', w: [0, 1, 0, 0], name: 'alles Transition' },
+  { t: 'mutation', w: [0, 0, 1, 0], name: 'alles Produktion' },
+  { t: 'mutation', w: [0, 0, 0, 1], name: 'alles Transmission' },
+  { t: 'mutation', w: [1, 1, 1, 1], name: 'gleich verteilt' },
+  { t: 'mutation', w: [1, 0, 1, 0], name: 'Angriff + Produktion' },
+  { t: 'mutation', w: [1, 1, 0, 0], name: 'Angriff + Transition' },
+  { t: 'mutation', w: [0, 1, 1, 0], name: 'Transition + Produktion' },
+  { t: 'mutation', w: [2, 1, 1, 0], name: 'Angriff betont' },
+  { t: 'mutation', w: [1, 1, 2, 0], name: 'Produktion betont' },
+  // 100-119 transition number 1..20
+  ...Array.from({ length: 20 }, (_, i): Ext => ({ t: 'tz', n: i + 1 })),
+];
+export const N_ACTIONS_2 = N_ACTIONS_1 + EXT.length; // 120
+export const N_ACTIONS = N_ACTIONS_1;                  // stage-1 default (kept for older callers)
+export const nActions = (stufe: Stufe) => (stufe === 1 ? N_ACTIONS_1 : N_ACTIONS_2);
+
+function extName(e: Ext): string {
+  switch (e.t) {
+    case 'card': return `card ${e.kind}${e.rel !== undefined ? ` rel${e.rel}` : ''}${e.size ? ` x${e.size}` : ''}${e.takeover ? ` ${e.takeover}` : ''}${e.res ? ` ${e.res}` : ''}${e.prot ? ` ${e.prot}` : ''}`;
+    case 'pass': return 'pass';
+    case 'react': return `react ${e.yes ? 'protect' : 'no'}`;
+    case 'bonus': return `directorBonus ${e.use ? 'use' : 'no'}`;
+    case 'mutation': return `mutation ${e.name}`;
+    case 'tz': return `transitionNumber ${e.n}`;
+  }
+}
+export const ACTION_NAMES = [
+  ...ACTIONS.map((a) => JSON.stringify(a).replace(/[{}"]/g, '').replace(/type:/, '')),
+  ...EXT.map(extName),
+];
+
+/** Split `total` points according to weights (largest remainder). */
+export function verteile(total: number, w: number[]): MutationAlloc {
+  const sum = w.reduce((a, b) => a + b, 0);
+  const roh = w.map((x) => (total * x) / sum);
+  const ganz = roh.map(Math.floor);
+  let rest = total - ganz.reduce((a, b) => a + b, 0);
+  const reihenfolge = roh.map((x, i) => ({ i, f: x - Math.floor(x) })).sort((a, b) => b.f - a.f || a.i - b.i);
+  for (const { i } of reihenfolge) { if (rest <= 0) break; if (w[i] > 0) { ganz[i]++; rest--; } }
+  return { attack: ganz[0], transition: ganz[1], production: ganz[2], transmission: ganz[3] };
+}
+
+/** Engine action for action index `idx` of player `me`, or null if it makes no sense now. */
+export function toAction(s: GameState, me: PlayerId, idx: number): Action | null {
+  if (idx < N_ACTIONS_1) return ACTIONS[idx];
+  const e = EXT[idx - N_ACTIONS_1];
+  if (!e) return null;
+  const n = s.players.length;
+  const p = s.players[me];
+  const seat = (rel: number) => (rel < n ? (me + rel) % n : -1);
+  switch (e.t) {
+    case 'pass': return { type: 'pass' };
+    case 'react': {
+      if (!e.yes) return { type: 'react', cardId: null };
+      const c = p.hand.find((x) => x.kind === 'protection');
+      return c ? { type: 'react', cardId: c.id } : null;
+    }
+    case 'bonus': return { type: 'useDirectorBonus', use: e.use };
+    case 'mutation': return { type: 'placeMutation', alloc: verteile(mutTotal(p), e.w) };
+    case 'tz': return { type: 'chooseTransitionNumber', n: e.n };
+    case 'card': {
+      const card = p.hand.find((x) => x.kind === e.kind);
+      if (!card) return null;
+      const args: CardArgs = {};
+      if (e.rel !== undefined && e.kind !== 'takeover') {
+        const t = seat(e.rel);
+        if (t < 0) return null;
+        args.targetPlayer = t;
+      }
+      switch (e.kind) {
+        case 'removeSuper': {
+          const sv = liveSupers(s.players[args.targetPlayer!])[0];
+          if (!sv) return null;
+          args.superId = sv.id;
+          break;
+        }
+        case 'superinfection': args.attackSize = e.size; break;
+        case 'takeover': {
+          const tk: Record<number, number> = {};
+          if (e.takeover === 'alle') {
+            const t = seat(e.rel!);
+            if (t < 0 || t === me) return null;
+            tk[t] = 4;
+          } else {
+            const others = s.players.filter((q) => q.id !== me);
+            others.forEach((q, i) => { tk[q.id] = Math.floor(4 / others.length) + (i < 4 % others.length ? 1 : 0); });
+          }
+          args.takeover = tk;
+          delete args.targetPlayer;
+          break;
+        }
+        case 'resistance': args.resistanceType = e.res; break;
+        case 'protection': {
+          delete args.targetPlayer;
+          let ziel;
+          if (e.prot === 'gegen-mich') {
+            ziel = s.active.find((a) =>
+              (a.holder === me && (a.card.kind === 'negAttack' || a.card.kind === 'negProduction')) ||
+              (a.card.kind === 'removeSuper' && a.superRef?.player === me));
+          } else if (e.prot === 'positiv') {
+            const t = seat(e.rel!);
+            if (t < 0) return null;
+            ziel = s.active.find((a) => a.owner === t &&
+              ['posAttack', 'posProduction', 'directorBonus', 'resistance'].includes(a.card.kind));
+          } else {
+            ziel = s.active.find((a) => ['rti', 'protease', 'prep'].includes(a.card.kind));
+          }
+          if (!ziel) return null;
+          args.activeCardId = ziel.card.id;
+          break;
+        }
+        default:
+      }
+      return { type: 'playCard', cardId: card.id, args };
+    }
+  }
+}
 
 // ---------------------------------------------------------------- who decides what
-/** The next decision in the game: a core decision for the learner, or an automatic rule-bot move. */
+/** The next decision in the game: a decision for the agent, or an automatic rule-bot move. */
 export type Pending =
   | { kind: 'core'; pid: PlayerId }
   | { kind: 'auto'; pid: PlayerId; action: Action }
   | { kind: 'over' };
 
-/** All players are bots here (training / in-app bots). */
-export function nextDecision(s: GameState, rnd: () => number = Math.random): Pending {
+/**
+ * Next decision, assuming all players are bots (training).
+ * Stage 1: cards etc. are automatic (rule bot). Stage 2: everything is a decision for the agent;
+ * in the card window every non-director is asked in turn (card or "pass"), then the director
+ * (card or phase). Any card resets the round of passes.
+ */
+export function nextDecision(s: GameState, rnd: () => number = Math.random, stufe: Stufe = 1): Pending {
   const st = s.step;
   if (st.t === 'gameOver') return { kind: 'over' };
   if (st.t === 'cardWindow') {
-    // rule bot plays personal cards (stage 1), then the director's phase choice is core
+    if (stufe === 2) {
+      for (let i = 1; i < s.players.length; i++) {
+        const pid = (s.director + i) % s.players.length;
+        if (!st.humanReady.includes(pid)) return { kind: 'core', pid };
+      }
+      return { kind: 'core', pid: s.director };
+    }
+    // stage 1: rule bot plays personal cards, then the director's phase choice is a decision
     for (let i = 0; i < s.players.length; i++) {
       const pid = (s.director + i) % s.players.length;
       const a = chooseCardPlay(s, pid);
@@ -63,47 +236,85 @@ export function nextDecision(s: GameState, rnd: () => number = Math.random): Pen
     return { kind: 'core', pid: s.director };
   }
   const pid = waitingOn(s)[0];
-  if (st.t === 'phaseTurn' || st.t === 'transmission') return { kind: 'core', pid };
+  if (stufe === 2 || st.t === 'phaseTurn' || st.t === 'transmission') return { kind: 'core', pid };
   const a = chooseBotAction(s, pid, rnd);
   if (!a) throw new Error(`rule bot has no move in ${st.t}`);
   return { kind: 'auto', pid, action: a };
 }
 
-/** Is this a core decision (one the network makes)? */
-export function isCoreDecision(s: GameState, pid: PlayerId): boolean {
+/**
+ * Rule-bot move for a decision that `nextDecision` handed to an agent (used for non-learner seats
+ * in evaluation games, and as the safety net in the app).
+ */
+export function ruleMoveFor(s: GameState, pid: PlayerId, rnd: () => number = Math.random): Action {
+  if (s.step.t === 'cardWindow') {
+    const card = chooseCardPlay(s, pid);
+    if (card) return card;
+    if (pid !== s.director) return { type: 'pass' };
+  }
+  const a = chooseBotAction(s, pid, rnd);
+  if (!a) throw new Error(`rule bot has no move in ${s.step.t}`);
+  return a;
+}
+
+/** Is this a decision the network makes (for this stage)? */
+export function isCoreDecision(s: GameState, pid: PlayerId, stufe: Stufe = 1): boolean {
   const st = s.step;
+  if (st.t === 'gameOver') return false;
+  if (stufe === 2) return st.t === 'cardWindow' || waitingOn(s).includes(pid);
   if (st.t === 'cardWindow') return pid === s.director;
   return (st.t === 'phaseTurn' || st.t === 'transmission') && waitingOn(s).includes(pid);
 }
 
-export function legalMask(s: GameState, pid: PlayerId): Uint8Array {
-  const m = new Uint8Array(N_ACTIONS);
+export function legalMask(s: GameState, pid: PlayerId, stufe: Stufe = 1): Uint8Array {
+  const m = new Uint8Array(nActions(stufe));
   const st = s.step;
-  // only test actions that can matter in this step (keeps it fast)
   let range: [number, number][] = [];
-  if (st.t === 'cardWindow') range = [[0, 4]];
-  else if (st.t === 'transmission') range = st.stage === 'secondOffer' ? [[40, 41]] : [[24, 39]];
+  const KARTEN: [number, number] = [42, 84];
+  if (st.t === 'cardWindow') {
+    if (stufe === 1) range = [[0, 4]];
+    else range = pid === s.director ? [[0, 4], KARTEN] : [KARTEN, [85, 85]];
+  } else if (st.t === 'transmission') range = st.stage === 'secondOffer' ? [[40, 41]] : [[24, 39]];
   else if (st.t === 'phaseTurn') {
     if (st.phase === 'attack') range = [[5, 15]];
     else if (st.phase === 'transition') range = [[14, 19]];
     else if (st.phase === 'production') range = [[14, 15], [20, 21]];
     else range = [[22, 23]];
+  } else if (stufe === 2) {
+    if (st.t === 'reaction') range = [[86, 87]];
+    else if (st.t === 'directorBonusOffer') range = [[88, 89]];
+    else if (st.t === 'placeMutation') range = [[90, 99]];
+    else if (st.t === 'chooseTransitionNumber') range = [[100, 119]];
   }
-  for (const [a, b] of range) for (let i = a; i <= b; i++) if (canApply(s, pid, ACTIONS[i])) m[i] = 1;
-  if (!m.some((x) => x)) throw new Error(`no legal core action in ${st.t}`);
+  const hand = new Set(s.players[pid].hand.map((c) => c.kind));
+  for (const [a, b] of range) {
+    for (let i = a; i <= b; i++) {
+      if (i >= 42 && i <= 84 && !hand.has((EXT[i - 42] as { kind: CardKind }).kind)) continue; // fast skip
+      const act = toAction(s, pid, i);
+      if (act && canApply(s, pid, act)) m[i] = 1;
+    }
+  }
+  if (!m.some((x) => x)) throw new Error(`no legal action in ${st.t} (stage ${stufe})`);
   return m;
 }
 
 // ---------------------------------------------------------------- observation
 const STEP_KINDS = ['choosePhase', 'attack', 'transition', 'transitionPending', 'production', 'superVirus', 'bidSecret', 'bidDirector', 'secondOffer'] as const;
 const HAND_KINDS = ALL_KINDS.filter((k) => !CARD_DEFS[k].treatment);
+const TREATMENTS = ALL_KINDS.filter((k) => CARD_DEFS[k].treatment);
+const PLAYER_FEATURES = 32;
+export const OBS_SIZE_1 = STEP_KINDS.length + 3 + 2 + 4 + 5 + 3 + 1 + 1 + 4 * PLAYER_FEATURES + HAND_KINDS.length; // 170
+const EXT_FEATURES = 7 + (ALL_KINDS.length + 4 + 5 + 1 + 1) + 2 + 4 + 2 + TREATMENTS.length + 5; // 59
+export const OBS_SIZE_2 = OBS_SIZE_1 + EXT_FEATURES; // 229
+export const OBS_SIZE = OBS_SIZE_1;
+export const obsSize = (stufe: Stufe) => (stufe === 1 ? OBS_SIZE_1 : OBS_SIZE_2);
 
 /**
  * Feature vector from the point of view of `me`, using only information `me` may see
  * (no hidden houses, hands or secret bids of others). Opponents are listed in seat order
- * after `me`, padded to 3 slots.
+ * after `me`, padded to 3 slots. Stage 1 uses the first OBS_SIZE_1 entries.
  */
-export function observe(s: GameState, me: PlayerId): number[] {
+export function observe(s: GameState, me: PlayerId, stufe: Stufe = 1): number[] {
   const f: number[] = [];
   const st = s.step;
   const n = s.players.length;
@@ -135,7 +346,7 @@ export function observe(s: GameState, me: PlayerId): number[] {
     const vp = victoryPoints(s, pid);
     const sv = liveSupers(p);
     const g: number[] = [
-      1,                                            // present
+      1,
       pid === s.director ? 1 : 0,
       own ? p.house / 20 : 0,                       // hidden for others
       p.dcBlood / 10, p.dcLymph / 10,
@@ -143,7 +354,7 @@ export function observe(s: GameState, me: PlayerId): number[] {
       sv.filter((v) => v.location === 'front').length / 2,
       sv.filter((v) => v.location === 'infected').length / 2,
       sv.filter((v) => v.location === 'productive').length / 2,
-      (p.superViruses.length - sv.length) / 2,      // removed supers
+      (p.superViruses.length - sv.length) / 2,
       ...BUBBLES.map((b) => p.mutation[b] / 5),
       mutTotal(p) / 10,
       p.transitionNumber / 20,
@@ -157,22 +368,47 @@ export function observe(s: GameState, me: PlayerId): number[] {
       ...(['infected', 'house', 'latent'] as const).map((t) =>
         s.active.some((a) => a.card.kind === 'resistance' && a.owner === pid && a.resistance?.type === t) ? 1 : 0),
       (s.active.find((a) => a.card.kind === 'directorBonus' && a.owner === pid)?.bonusTokens ?? 0) / 3,
-      // bids are visible to the director in the director-bid stage
       st.t === 'transmission' && st.stage === 'directorBid' && !own ? (st.bids[pid] ?? 0) / 15 : 0,
     ];
-    if (g.length !== PLAYER_FEATURES) throw new Error(`player features: ${g.length}`);
     f.push(...g);
   }
-  // --- my hand, by kind
   const hand = s.players[me].hand;
   for (const k of HAND_KINDS) f.push(hand.filter((c) => c.kind === k).length / 2);
+  if (stufe === 1) return f;
+
+  // ===================== stage-2 features (appended) =====================
+  const rel = (pid: PlayerId) => (pid - me + n) % n;
+  // which kind of stage-2 decision (7)
+  f.push(st.t === 'cardWindow' && me !== s.director ? 1 : 0, st.t === 'cardWindow' && me === s.director ? 1 : 0,
+    st.t === 'reaction' ? 1 : 0, st.t === 'directorBonusOffer' ? 1 : 0,
+    st.t === 'placeMutation' && st.reason === 'setup' ? 1 : 0, st.t === 'placeMutation' && st.reason === 'production' ? 1 : 0,
+    st.t === 'chooseTransitionNumber' ? 1 : 0);
+  // the card on top of the stack (32)
+  const top = st.t === 'reaction' ? s.stack.at(-1) : undefined;
+  for (const k of ALL_KINDS) f.push(top?.card.kind === k ? 1 : 0);
+  for (let r = 0; r < 4; r++) f.push(top && rel(top.player) === r ? 1 : 0);
+  const zielSitz = top?.args.targetPlayer;
+  for (let r = 0; r < 4; r++) f.push(top && zielSitz !== undefined && rel(zielSitz) === r ? 1 : 0);
+  f.push(top && zielSitz === undefined ? 1 : 0);
+  f.push(top && (top.args.takeover?.[me] ?? 0) > 0 ? (top.args.takeover![me]) / 4 : 0);
+  f.push(s.stack.length / 3);
+  // my mutation points (2)
+  f.push(s.players[me].mutationPending / 10, mutTotal(s.players[me]) / 10);
+  // who has already passed in the card window (4)
+  for (let r = 0; r < 4; r++) f.push(st.t === 'cardWindow' && r < n && st.humanReady.includes(seat(r)) ? 1 : 0);
+  // production relocation vs setup is in the 7 above; how many points each bubble would get "evenly" (2)
+  f.push(st.t === 'placeMutation' ? mutTotal(s.players[me]) / 10 : 0, st.t === 'placeMutation' ? s.players[me].mutationPending / 5 : 0);
+  // treatments already used up (public: discard pile) (7)
+  const weg = new Set([...s.discard.map((c) => c.kind), ...s.active.map((a) => a.card.kind)]);
+  for (const k of TREATMENTS) f.push(weg.has(k) ? 1 : 0);
+  // Director's Bonus offer: for which phase (5)
+  for (const ph of PHASES) f.push(st.t === 'directorBonusOffer' && st.phase === ph ? 1 : 0);
   return f;
 }
-const PLAYER_FEATURES = 32;
-export const OBS_SIZE = STEP_KINDS.length + 3 + 2 + 4 + 5 + 3 + 1 + 1 + 4 * PLAYER_FEATURES + HAND_KINDS.length;
 
 // ---------------------------------------------------------------- neural policy (inference)
 export interface MLPWeights { sizes: number[]; W: number[][][]; b: number[][]; obsSize: number; actions: number }
+export const stufeOf = (w: MLPWeights): Stufe => (w.actions === N_ACTIONS_1 ? 1 : 2);
 
 /** Forward pass of the exported numpy MLP (ReLU hidden layers, linear output). */
 export function forward(w: MLPWeights, x: number[]): number[] {
@@ -191,25 +427,44 @@ export function forward(w: MLPWeights, x: number[]): number[] {
   return h;
 }
 
+/** Best legal action according to the network. */
+export function neuralAction(w: MLPWeights, s: GameState, pid: PlayerId): Action {
+  const stufe = stufeOf(w);
+  const q = forward(w, observe(s, pid, stufe));
+  const mask = legalMask(s, pid, stufe);
+  let best = -1;
+  for (let i = 0; i < mask.length; i++) if (mask[i] && (best < 0 || q[i] > q[best])) best = i;
+  return toAction(s, pid, best)!;
+}
+
 /**
- * In-app bot driver: like nextBotMove, but core decisions of bots are made by the network.
- * Cards, Protection etc. stay with the rule bot (stage 1).
+ * In-app bot driver. Stage-1 network: like nextBotMove, but the bots' core decisions come from
+ * the network. Stage-2 network: bots make every decision with the network; in the card window
+ * every bot is asked (card or pass) before a bot director chooses the phase, and the director
+ * waits for the humans to tap "Done".
  */
 export function nextNeuralBotMove(
   s: GameState, w: MLPWeights | null, rnd: () => number = Math.random,
 ): { pid: PlayerId; action: Action } | null {
-  const m = nextBotMove(s, rnd);
   // safety net: a weak network can loop (e.g. always picking a useless phase) → rule bot takes over
-  if (!m || !w || m.action.type === 'playCard' || s.round > 50) return m;
-  if (!isCoreDecision(s, m.pid)) return m;
-  return { pid: m.pid, action: neuralAction(w, s, m.pid) };
-}
-
-/** Best legal core action according to the network. */
-export function neuralAction(w: MLPWeights, s: GameState, pid: PlayerId): Action {
-  const q = forward(w, observe(s, pid));
-  const mask = legalMask(s, pid);
-  let best = -1;
-  for (let i = 0; i < N_ACTIONS; i++) if (mask[i] && (best < 0 || q[i] > q[best])) best = i;
-  return ACTIONS[best];
+  if (!w || s.round > 50) return nextBotMove(s, rnd);
+  if (stufeOf(w) === 1) {
+    const m = nextBotMove(s, rnd);
+    if (!m || m.action.type === 'playCard' || !isCoreDecision(s, m.pid, 1)) return m;
+    return { pid: m.pid, action: neuralAction(w, s, m.pid) };
+  }
+  const st = s.step;
+  if (st.t === 'gameOver') return null;
+  if (st.t === 'cardWindow') {
+    for (let i = 1; i < s.players.length; i++) {
+      const pid = (s.director + i) % s.players.length;
+      if (s.players[pid].isBot && !st.humanReady.includes(pid)) return { pid, action: neuralAction(w, s, pid) };
+    }
+    const d = s.players[s.director];
+    if (!d.isBot) return null;
+    if (!s.players.every((q) => q.isBot || st.humanReady.includes(q.id))) return null;
+    return { pid: d.id, action: neuralAction(w, s, d.id) };
+  }
+  for (const pid of waitingOn(s)) if (s.players[pid].isBot) return { pid, action: neuralAction(w, s, pid) };
+  return null;
 }

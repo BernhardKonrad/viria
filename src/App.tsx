@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyAction, hasPlayableCard, newGame, PHASE_LABEL, RuleError, victoryPoints, waitingOn, mutTotal, liveSupers } from './engine/engine';
-import { nextNeuralBotMove, type MLPWeights, OBS_SIZE, N_ACTIONS } from './engine/rl';
+import { nextNeuralBotMove, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
+import { varianteOf } from './engine/engine';
+import { VARIANTEN, type Variante } from './engine/types';
 import { CARD_DEFS } from './engine/cards';
 import type { Action, Card, CardKind, GameState, LogEntry } from './engine/types';
 import { Board, HINTS, type FieldKey } from './ui/Board';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
-import { BOT_NAMES, DEFAULT_PREFS, Dedication, PALETTE, Photos, Setup, StartScreen, type Prefs } from './ui/Screens';
+import { BOT_NAMES, DEFAULT_PREFS, Dedication, PALETTE, Photos, Setup, StartScreen, VARIANTEN_INFO, type Prefs } from './ui/Screens';
 import { setSoundEnabled, sfx } from './ui/sound';
 
 const GAME_KEY = 'viria.game.v1';
@@ -33,15 +35,25 @@ export default function App() {
   const [ticker, setTicker] = useState<LogEntry | null>(null);
   const [error, setError] = useState('');
   const lastN = useRef<number>(game?.log.at(-1)?.n ?? 0);
-  const [model, setModel] = useState<(MLPWeights & { meta?: Record<string, unknown> }) | null>(null);
+  // one trained network per rule variant (public/models/<variante>.json), if available
+  type Modell = MLPWeights & { meta?: Record<string, unknown> };
+  const [models, setModels] = useState<Partial<Record<Variante, Modell>>>({});
   useEffect(() => {
-    fetch('models/viria-dqn.json')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((m) => { if (m && m.obsSize === OBS_SIZE && m.actions === N_ACTIONS) setModel(m); })
-      .catch(() => {});
+    for (const v of VARIANTEN) {
+      fetch(`models/${v}.json`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m) => {
+          const passt = m && ((m.obsSize === OBS_SIZE_1 && m.actions === N_ACTIONS_1) || (m.obsSize === OBS_SIZE_2 && m.actions === N_ACTIONS_2));
+          if (passt) setModels((alt) => ({ ...alt, [v]: m }));
+        })
+        .catch(() => {});
+    }
   }, []);
-  const neuralInfo = model ? `trained on ${model.meta?.spiele ?? '?'} games` : null;
-  const brain = prefs.botLevel === 'neural' ? model : null;
+  const neuralInfo = (v: Variante) => {
+    const m = models[v];
+    return m ? `stage ${m.actions === N_ACTIONS_1 ? 1 : 2}, ${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : null;
+  };
+  const brain = prefs.botLevel === 'neural' && game ? models[varianteOf(game)] ?? null : null;
 
   const me = useMemo(() => game?.players.findIndex((p) => !p.isBot) ?? 0, [game]);
   useEffect(() => setSoundEnabled(prefs.sound), [prefs.sound]);
@@ -101,7 +113,7 @@ export default function App() {
       { name: p.name, color: p.color, isBot: false },
       ...Array.from({ length: p.bots }, (_, i) => ({ name: BOT_NAMES[i], color: botColors[i], isBot: true })),
     ];
-    const g = newGame({ players, targetVP: p.targetVP });
+    const g = newGame({ players, targetVP: p.targetVP, variante: p.variante });
     lastN.current = g.log.at(-1)?.n ?? 0;
     setGame(g);
     setScreen('game');
@@ -109,7 +121,7 @@ export default function App() {
 
   // ---------------- screens
   if (screen === 'dedication') return <><Dedication onClose={() => { save(SEEN_KEY, true); setScreen('start'); }} /><Rotate /></>;
-  if (screen === 'setup') return <><Setup prefs={prefs} neuralInfo={neuralInfo} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
+  if (screen === 'setup') return <><Setup prefs={prefs} neuralInfoFor={neuralInfo} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
   if (screen === 'start' || !game) {
     return (
       <>
@@ -140,7 +152,7 @@ export default function App() {
     <div className="app">
       <div className="topbar">
         <span className="title">Viria</span>
-        <span className="info">Round {s.round} · 🎬 {s.players[s.director].name}{phaseInfo ? ` · ${phaseInfo}` : ''} · first to {s.settings.targetVP} VP</span>
+        <span className="info">{VARIANTEN_INFO[varianteOf(s)].titel} · Round {s.round} · 🎬 {s.players[s.director].name}{phaseInfo ? ` · ${phaseInfo}` : ''} · first to {s.settings.targetVP} VP</span>
         <button className="iconbtn" title="Game log" onClick={() => setShowLog(true)}>📜</button>
         <button className="iconbtn" title="Sound" onClick={() => setPrefs({ ...prefs, sound: !prefs.sound })}>{prefs.sound ? '🔊' : '🔇'}</button>
         <button className="iconbtn" title="Fullscreen" onClick={() => { void document.documentElement.requestFullscreen?.().catch(() => {}); }}>⛶</button>

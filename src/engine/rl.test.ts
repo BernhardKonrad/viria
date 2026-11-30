@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { applyAction, newGame } from './engine';
-import { ACTIONS, N_ACTIONS, OBS_SIZE, forward, legalMask, nextDecision, nextNeuralBotMove, observe, type MLPWeights } from './rl';
+import {
+  ACTIONS, N_ACTIONS, N_ACTIONS_2, OBS_SIZE, OBS_SIZE_1, OBS_SIZE_2, forward, legalMask, nextDecision, nextNeuralBotMove,
+  observe, toAction, verteile, type MLPWeights,
+} from './rl';
 
 function randomWeights(seed = 1): MLPWeights {
   let r = seed;
@@ -10,6 +13,50 @@ function randomWeights(seed = 1): MLPWeights {
   const b = sizes.slice(1).map((n) => Array.from({ length: n }, () => 0));
   return { sizes, W, b, obsSize: OBS_SIZE, actions: N_ACTIONS };
 }
+
+describe('rl stage 2', () => {
+  it('first 170 features and 42 actions are exactly stage 1', () => {
+    const s = newGame({ seed: 3, players: Array.from({ length: 3 }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+    expect(OBS_SIZE_1).toBe(170);
+    expect(observe(s, 0, 2).slice(0, OBS_SIZE_1)).toEqual(observe(s, 0, 1));
+    expect(observe(s, 0, 2).length).toBe(OBS_SIZE_2);
+    expect(N_ACTIONS_2).toBe(120);
+  });
+
+  it('random legal play with every decision by the agent finishes games', () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      let s = newGame({ seed, players: Array.from({ length: 2 + (seed % 3) }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+      let r = seed * 13;
+      const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+      let karten = 0;
+      for (let k = 0; k < 8000 && s.step.t !== 'gameOver'; k++) {
+        const d = nextDecision(s, rnd, 2);
+        if (d.kind === 'over') break;
+        expect(d.kind).toBe('core');
+        if (d.kind !== 'core') break;
+        const o = observe(s, d.pid, 2);
+        expect(o.length).toBe(OBS_SIZE_2);
+        const m = legalMask(s, d.pid, 2);
+        const legal = [...m].map((v, i) => (v ? i : -1)).filter((i) => i >= 0);
+        // prefer "pass"/phases a bit so card windows don't drag on forever
+        const a = legal[Math.floor(rnd() * legal.length)];
+        if (a >= 42 && a <= 84) karten++;
+        s = applyAction(s, d.pid, toAction(s, d.pid, a)!);
+      }
+      expect(s.step.t).toBe('gameOver');
+      expect(karten).toBeGreaterThan(0);
+    }
+  });
+
+  it('mutation profiles always place exactly all points', () => {
+    for (let total = 0; total <= 15; total++) {
+      for (const w of [[1, 0, 0, 0], [1, 1, 1, 1], [2, 1, 1, 0], [1, 1, 2, 0]]) {
+        const a = verteile(total, w);
+        expect(a.attack + a.transition + a.production + a.transmission).toBe(total);
+      }
+    }
+  });
+});
 
 describe('rl interface', () => {
   it('observation has a fixed size and every core decision has a legal action', () => {

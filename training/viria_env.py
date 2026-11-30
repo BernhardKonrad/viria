@@ -21,10 +21,13 @@ SERVER = os.path.join(HIER, 'build', 'env_server.mjs')
 
 
 class VieleViria:
-    def __init__(self, envs=64, spieler=3, ziel_vp=8, seed=1, lerner='all'):
+    def __init__(self, envs=64, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original'):
+        """stufe 1|2: welche Entscheidungen das Netz trifft. gegner: 'regel' oder Pfad zu einem
+        Modell-JSON – spielt die Sitze, die nicht lernen (nur bei lerner=[...] relevant)."""
         if not os.path.exists(SERVER):
             raise FileNotFoundError(f'{SERVER} fehlt – erst "npm run build:env" im Viria-Ordner ausfuehren')
-        self.cfg = dict(cmd='init', envs=envs, players=spieler, targetVP=ziel_vp, seed=seed, learners=lerner)
+        self.cfg = dict(cmd='init', envs=envs, players=spieler, targetVP=ziel_vp, seed=seed, learners=lerner,
+                        stufe=stufe, gegner=os.path.abspath(gegner) if gegner != 'regel' else 'regel', variante=variante)
         self.p = subprocess.Popen(['node', SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding='utf-8', bufsize=1)
         self.obs_dim = self.n_aktionen = None
@@ -81,8 +84,8 @@ class MehrereProzesse:
 
     Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
     """
-    def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all'):
-        self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner) for k in range(prozesse)]
+    def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original'):
+        self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante) for k in range(prozesse)]
         self.envs = envs
 
     def _verbinde(self, ergebnisse):

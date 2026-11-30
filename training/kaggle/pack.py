@@ -22,6 +22,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--checkpoint', help='Name eines lokalen Laufs (training/ergebnisse/<name>/checkpoint.npz) zum Fortsetzen')
     p.add_argument('--ziel', default=os.path.join(HIER, 'viria-training.zip'))
+    p.add_argument('--modell', help='Modell-JSON, das als start_modell.json mitkommt (Startpunkt/Vergleich fuer Stufe 2)')
     a = p.parse_args()
 
     print('Baue Umgebungsserver aus der aktuellen Engine ...')
@@ -32,6 +33,9 @@ def main():
             z.write(os.path.join(TRAINING, f), f)
         z.write(os.path.join(TRAINING, 'build', 'env_server.mjs'), 'build/env_server.mjs')
         z.write(os.path.join(HIER, 'kaggle_start.py'), 'kaggle_start.py')
+        if a.modell:
+            z.write(a.modell, 'start_modell.json')
+            print('Startmodell eingepackt:', a.modell)
         if a.checkpoint:
             ckpt = os.path.join(TRAINING, 'ergebnisse', a.checkpoint, 'checkpoint.npz')
             if not os.path.exists(ckpt):

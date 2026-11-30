@@ -5,7 +5,6 @@ training/build
 training/ergebnisse/*.npz
 __pycache__
 training/ergebnisse/*.log
-public/models/
 ausarbeitung/*.aux
 ausarbeitung/*.log
 ausarbeitung/*.out
@@ -18,3 +17,4 @@ training/ergebnisse/
 training/kaggle/*.zip
 training/kaggle/kaggle_benutzer.txt
 TODO.md
+training/modelle_archiv/
