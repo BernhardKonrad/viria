@@ -22,7 +22,12 @@ import zipfile
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 TRAINING = os.path.dirname(HIER)
-DATASET, KERNEL = 'viria-training', 'viria-training-run'
+def namen(name):
+    """Jeder Lauf hat sein eigenes Dataset und seinen eigenen Kernel -> mehrere Laeufe parallel moeglich.
+    'kaggle' behaelt die alten Namen (erster Lauf)."""
+    if name == 'kaggle':
+        return 'viria-training', 'viria-training-run'
+    return f'viria-{name}', f'viria-{name}-run'
 
 
 def kaggle(*args, check=True):
@@ -68,6 +73,7 @@ def einrichten(a):
 
 def starten(a):
     u = benutzer()
+    DATASET, KERNEL = namen(a.name)
     with tempfile.TemporaryDirectory() as tmp:
         # 1) Dataset: der entpackte Inhalt von viria-training.zip
         zip_pfad = os.path.join(tmp, 'paket.zip')
@@ -81,7 +87,7 @@ def starten(a):
         with zipfile.ZipFile(zip_pfad) as z:
             z.extractall(ds)
         with open(os.path.join(ds, 'dataset-metadata.json'), 'w', encoding='utf-8') as f:
-            json.dump({'title': 'Viria Training', 'id': f'{u}/{DATASET}', 'licenses': [{'name': 'other'}]}, f)
+            json.dump({'title': f'Viria Training {a.name}', 'id': f'{u}/{DATASET}', 'licenses': [{'name': 'other'}]}, f)
         vorhanden = kaggle('datasets', 'status', f'{u}/{DATASET}', check=False).returncode == 0
         if vorhanden:
             print('Aktualisiere Dataset ...')
@@ -107,7 +113,7 @@ def starten(a):
                 "if not k: sys.exit('kaggle_start.py nicht gefunden - ist das Dataset verknuepft?')\n"
                 f"sys.exit(subprocess.run([sys.executable, '-u', k[0], '--stunden', '{a.stunden}'] + {extra!r}).returncode)\n")
         meta = {
-            'id': f'{u}/{KERNEL}', 'title': 'Viria Training Run', 'code_file': 'run.py',
+            'id': f'{u}/{KERNEL}', 'title': f'Viria Training Run {a.name}', 'code_file': 'run.py',
             'language': 'python', 'kernel_type': 'script', 'is_private': True,
             'enable_gpu': False, 'enable_tpu': False, 'enable_internet': True,
             'dataset_sources': [f'{u}/{DATASET}'], 'competition_sources': [], 'kernel_sources': [],
@@ -121,15 +127,15 @@ def starten(a):
           f'Im Browser:      https://www.kaggle.com/code/{u}/{KERNEL}')
 
 
-def status(_):
-    print(kaggle('kernels', 'status', f'{benutzer()}/{KERNEL}').stdout.strip())
+def status(a):
+    print(kaggle('kernels', 'status', f'{benutzer()}/{namen(a.name)[1]}').stdout.strip())
 
 
 def holen(a):
     ziel = os.path.join(TRAINING, 'ergebnisse', a.name)
     os.makedirs(ziel, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        kaggle('kernels', 'output', f'{benutzer()}/{KERNEL}', '-p', tmp, '--force')
+        kaggle('kernels', 'output', f'{benutzer()}/{namen(a.name)[1]}', '-p', tmp, '--force')
         n = 0
         for wurzel, _, dateien in os.walk(tmp):
             for d in dateien:
@@ -155,7 +161,8 @@ if __name__ == '__main__':
     s.add_argument('--variante', choices=['minimal', 'basis2011', 'original'], default='original')
     s.add_argument('--start-modell', help='Modell-JSON als Startpunkt und Vergleich (Stufe 2: das Stufe-1-Netz)')
     s.add_argument('--name', default='kaggle', help='Ergebnisordner auf Kaggle (z.B. kaggle2 fuer Stufe 2)')
-    sp.add_parser('status')
+    st = sp.add_parser('status')
+    st.add_argument('--name', default='kaggle')
     h = sp.add_parser('holen')
     h.add_argument('--name', default='kaggle', help='lokaler Ergebnisordner unter training/ergebnisse/')
     a, weitere = p.parse_known_args()
