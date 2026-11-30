@@ -231,7 +231,8 @@ def main():
     finally:
         env.close()
         wach_bleiben(False)
-    log(f'Fertig. {stand["spiele"]} Partien insgesamt. Bestes Modell: {MODELL_APP}')
+    ziel = os.path.join(ordner, 'bestes.json') if a.ohne_app_export else MODELL_APP
+    log(f'Fertig. {stand["spiele"]} Partien insgesamt. Bestes Modell: {ziel}')
 
 
 if __name__ == '__main__':

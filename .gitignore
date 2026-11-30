@@ -13,3 +13,7 @@ ausarbeitung/*.toc
 ausarbeitung/*.fls
 ausarbeitung/*.fdb_latexmk
 ausarbeitung/*.synctex.gz
+ausarbeitung/
+training/ergebnisse/
+training/kaggle/*.zip
+training/kaggle/kaggle_benutzer.txt

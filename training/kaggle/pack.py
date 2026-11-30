@@ -1,0 +1,46 @@
+"""Packt alles fuer Kaggle in EINE Zip-Datei: training/kaggle/viria-training.zip
+
+    python training/kaggle/pack.py                      # neuer Lauf auf Kaggle
+    python training/kaggle/pack.py --checkpoint nacht   # setzt dort den lokalen Lauf "nacht" fort
+
+Enthalten: der gebuendelte Umgebungsserver (eine .mjs-Datei, keine node_modules noetig),
+die Python-Trainingsdateien und kaggle_start.py. Auf Kaggle braucht es nur Python + numpy + Node.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import zipfile
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+TRAINING = os.path.dirname(HIER)
+VIRIA = os.path.dirname(TRAINING)
+DATEIEN = ['nn.py', 'replay.py', 'viria_env.py', 'train_dqn.py', 'train_nacht.py']
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--checkpoint', help='Name eines lokalen Laufs (training/ergebnisse/<name>/checkpoint.npz) zum Fortsetzen')
+    p.add_argument('--ziel', default=os.path.join(HIER, 'viria-training.zip'))
+    a = p.parse_args()
+
+    print('Baue Umgebungsserver aus der aktuellen Engine ...')
+    subprocess.run('npm run --silent build:env', cwd=VIRIA, shell=True, check=True)
+
+    with zipfile.ZipFile(a.ziel, 'w', zipfile.ZIP_DEFLATED) as z:
+        for f in DATEIEN:
+            z.write(os.path.join(TRAINING, f), f)
+        z.write(os.path.join(TRAINING, 'build', 'env_server.mjs'), 'build/env_server.mjs')
+        z.write(os.path.join(HIER, 'kaggle_start.py'), 'kaggle_start.py')
+        if a.checkpoint:
+            ckpt = os.path.join(TRAINING, 'ergebnisse', a.checkpoint, 'checkpoint.npz')
+            if not os.path.exists(ckpt):
+                raise SystemExit(f'Kein Checkpoint unter {ckpt}')
+            z.write(ckpt, 'checkpoint.npz')
+            print('Checkpoint eingepackt:', ckpt)
+    groesse = os.path.getsize(a.ziel) / 1e6
+    print(f'Fertig: {a.ziel} ({groesse:.1f} MB)')
+
+
+if __name__ == '__main__':
+    main()
