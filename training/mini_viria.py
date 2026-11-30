@@ -387,7 +387,7 @@ def main(ordner, schnell=False):
         return next((a for a in reihenfolge if m[a]), 0)
     vergleich = [
         dict(strategie='optimal', v_start=round(V[INDEX[START]], 4)),
-        regel('zufaellig-fest', lambda s, m: int(np.flatnonzero(m)[hash(s) % m.sum()]) if m.any() else 0),
+        regel('zufällig-fest', lambda s, m: int(np.flatnonzero(m)[hash(s) % m.sum()]) if m.any() else 0),
         regel('immer-angreifen', lambda s, m: erste(m, [1, 0, 2, 3, 4, 5])),
         regel('erst-transition', lambda s, m: erste(m, [4, 5, 1, 0, 2, 3])),
         regel('erst-produktion', lambda s, m: erste(m, [5, 4, 1, 0, 2, 3])),
