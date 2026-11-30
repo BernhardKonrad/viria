@@ -27,7 +27,10 @@ DATASET, KERNEL = 'viria-training', 'viria-training-run'
 
 def kaggle(*args, check=True):
     # "python -m kaggle" funktioniert auch, wenn der Scripts-Ordner nicht im PATH ist
-    r = subprocess.run([sys.executable, '-m', 'kaggle', *args], capture_output=True, text=True)
+    umgebung = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')   # Windows: sonst cp1252-Fehler
+    r = subprocess.run([sys.executable, '-m', 'kaggle', *args], capture_output=True, text=True,
+                       encoding='utf-8', errors='replace', env=umgebung)
+    r.stdout, r.stderr = r.stdout or '', r.stderr or ''
     if 'No module named kaggle' in r.stderr:
         sys.exit('Kaggle-CLI fehlt:  pip install kaggle   (siehe training/kaggle/ANLEITUNG.md)')
     if check and r.returncode != 0:
@@ -75,19 +78,19 @@ def starten(a):
         ds = os.path.join(tmp, 'dataset')
         with zipfile.ZipFile(zip_pfad) as z:
             z.extractall(ds)
-        with open(os.path.join(ds, 'dataset-metadata.json'), 'w') as f:
+        with open(os.path.join(ds, 'dataset-metadata.json'), 'w', encoding='utf-8') as f:
             json.dump({'title': 'Viria Training', 'id': f'{u}/{DATASET}', 'licenses': [{'name': 'other'}]}, f)
         vorhanden = kaggle('datasets', 'status', f'{u}/{DATASET}', check=False).returncode == 0
         if vorhanden:
             print('Aktualisiere Dataset ...')
-            kaggle('datasets', 'version', '-p', ds, '-m', 'neuer Stand', '--dir-mode', 'zip', '-r', 'zip')
+            kaggle('datasets', 'version', '-p', ds, '-m', 'neuer Stand', '--dir-mode', 'zip')
         else:
             print('Lege privates Dataset an ...')
-            kaggle('datasets', 'create', '-p', ds, '--dir-mode', 'zip', '-r', 'zip')
+            kaggle('datasets', 'create', '-p', ds, '--dir-mode', 'zip')
         # 2) Kernel (Script), der kaggle_start.py aufruft
         kd = os.path.join(tmp, 'kernel')
         os.makedirs(kd)
-        with open(os.path.join(kd, 'run.py'), 'w') as f:
+        with open(os.path.join(kd, 'run.py'), 'w', encoding='utf-8') as f:
             f.write(
                 'import glob, subprocess, sys, time\n'
                 '# Kaggle braucht nach dem Dataset-Upload manchmal einen Moment\n'
@@ -95,7 +98,7 @@ def starten(a):
                 "    k = glob.glob('/kaggle/input/**/kaggle_start.py', recursive=True)\n"
                 '    if k: break\n'
                 '    time.sleep(10)\n'
-                "if not k: sys.exit('kaggle_start.py nicht gefunden – ist das Dataset verknuepft?')\n"
+                "if not k: sys.exit('kaggle_start.py nicht gefunden - ist das Dataset verknuepft?')\n"
                 f"sys.exit(subprocess.run([sys.executable, '-u', k[0], '--stunden', '{a.stunden}']).returncode)\n")
         meta = {
             'id': f'{u}/{KERNEL}', 'title': 'Viria Training Run', 'code_file': 'run.py',
@@ -103,7 +106,7 @@ def starten(a):
             'enable_gpu': False, 'enable_tpu': False, 'enable_internet': True,
             'dataset_sources': [f'{u}/{DATASET}'], 'competition_sources': [], 'kernel_sources': [],
         }
-        with open(os.path.join(kd, 'kernel-metadata.json'), 'w') as f:
+        with open(os.path.join(kd, 'kernel-metadata.json'), 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=1)
         print('Starte Kaggle-Lauf ...')
         r = kaggle('kernels', 'push', '-p', kd)
