@@ -1,0 +1,238 @@
+"""Viria-Training fuer lange Laeufe (z.B. ueber Nacht).
+
+    python train_nacht.py --stunden 8
+
+Gegenueber train_dqn.py (die kurze, gut lesbare Lehr-Version):
+  * mehrere Node-Prozesse parallel (--prozesse), Python trainiert WAEHREND Node rechnet
+  * Zeitlimit (--stunden), verhindert Standby solange es laeuft (Windows)
+  * Checkpoint bei jeder Bewertung; Neustart setzt automatisch fort (Strg+C ist sicher)
+  * Bewertung mit mehr Partien und fuer 2, 3 und 4 Spieler
+  * bestes Modell -> public/models/viria-dqn.json (fuer die App) und in den Lauf-Ordner
+
+Ergebnisse: training/ergebnisse/<name>/  (verlauf.csv, log.txt, checkpoint.npz, bestes.json)
+"""
+import argparse
+import csv
+import ctypes
+import json
+import os
+import shutil
+import signal
+import sys
+import time
+from datetime import datetime, timedelta
+
+import numpy as np
+
+from nn import MLP
+from replay import ReplayBuffer
+from train_dqn import berechne_ziel, maskiere, MODELL_APP
+from viria_env import MehrereProzesse
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+
+
+# ---------------------------------------------------------------- Hilfsfunktionen
+def wach_bleiben(an=True):
+    """Windows: Standby verhindern, solange das Training laeuft (Bildschirm darf aus)."""
+    if os.name != 'nt':
+        return
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if an else 0))
+
+
+class Protokoll:
+    def __init__(self, pfad):
+        self.f = open(pfad, 'a', encoding='utf-8')
+
+    def __call__(self, text):
+        zeile = f'[{datetime.now():%Y-%m-%d %H:%M:%S}] {text}'
+        print(zeile, flush=True)
+        self.f.write(zeile + '\n')
+        self.f.flush()
+
+
+def speichere_checkpoint(pfad, online, target, stand):
+    arrays = {}
+    for name, netz in (('o', online), ('t', target)):
+        for i, (w, b) in enumerate(zip(netz.W, netz.b)):
+            arrays[f'{name}W{i}'], arrays[f'{name}b{i}'] = w, b
+    for i, (m, v) in enumerate(zip(online.m, online.v)):
+        arrays[f'm{i}'], arrays[f'v{i}'] = m, v
+    tmp = pfad + '.tmp.npz'
+    np.savez(tmp, stand=json.dumps(dict(stand, adam_t=online.t)), **arrays)
+    os.replace(tmp, pfad)
+
+
+def lade_checkpoint(pfad, online, target):
+    z = np.load(pfad)
+    stand = json.loads(str(z['stand']))
+    for name, netz in (('o', online), ('t', target)):
+        netz.W = [z[f'{name}W{i}'] for i in range(len(netz.W))]
+        netz.b = [z[f'{name}b{i}'] for i in range(len(netz.b))]
+    online.m = [z[f'm{i}'] for i in range(len(online.m))]
+    online.v = [z[f'v{i}'] for i in range(len(online.v))]
+    online.t = stand.pop('adam_t')
+    return stand
+
+
+def bewerte(online, prozesse, spiele, spieler, seed):
+    """Ein Netz-Spieler (Sitz 0, gierig) gegen Regel-Bots. Siegquote und mittlere Rundenzahl."""
+    envs = max(1, min(32, spiele // prozesse))
+    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner=[0])
+    anfragen, _ = env.reset()
+    siege, runden = 0, []
+    while len(runden) < spiele:
+        X = np.stack([a['obs'] for a in anfragen])
+        M = np.stack([a['mask'] for a in anfragen])
+        anfragen, beendet = env.step(maskiere(online.forward(X), M).argmax(axis=1))
+        for e in beendet:
+            if len(runden) < spiele:
+                siege += e['winner'] == 0
+                runden.append(e['rounds'])
+    env.close()
+    return siege / spiele, float(np.mean(runden))
+
+
+# ---------------------------------------------------------------- Training
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--stunden', type=float, default=8.0, help='Laufzeit (Standard 8 h)')
+    p.add_argument('--name', default='nacht', help='Ordner unter training/ergebnisse/')
+    p.add_argument('--prozesse', type=int, default=4, help='parallele Node-Prozesse (CPU-Kerne)')
+    p.add_argument('--envs', type=int, default=32, help='Partien pro Prozess gleichzeitig')
+    p.add_argument('--schichten', default='256,256', help='versteckte Schichten')
+    p.add_argument('--lr', type=float, default=3e-4)
+    p.add_argument('--gamma', type=float, default=0.99)
+    p.add_argument('--batch', type=int, default=256)
+    p.add_argument('--schritte-pro-zug', type=int, default=2, help='Gradientenschritte je Umgebungsschritt')
+    p.add_argument('--sync-alle', type=int, default=2000, help='Target-Netz alle N Gradientenschritte')
+    p.add_argument('--eps-spiele', type=int, default=30000, help='epsilon faellt ueber so viele Partien von 1 auf --eps-ende')
+    p.add_argument('--eps-ende', type=float, default=0.05)
+    p.add_argument('--shaping', type=float, default=0.5)
+    p.add_argument('--puffer', type=int, default=500_000)
+    p.add_argument('--bewerte-minuten', type=float, default=20)
+    p.add_argument('--bewertungs-spiele', type=int, default=300, help='je Spielerzahl')
+    p.add_argument('--neu', action='store_true', help='Checkpoint ignorieren und neu beginnen')
+    p.add_argument('--ohne-app-export', action='store_true', help='bestes Modell NICHT nach public/models kopieren')
+    p.add_argument('--seed', type=int, default=0)
+    a = p.parse_args()
+
+    ordner = os.path.join(HIER, 'ergebnisse', a.name)
+    os.makedirs(ordner, exist_ok=True)
+    log = Protokoll(os.path.join(ordner, 'log.txt'))
+    ckpt = os.path.join(ordner, 'checkpoint.npz')
+    ende = datetime.now() + timedelta(hours=a.stunden)
+
+    env = MehrereProzesse(a.prozesse, a.envs, spieler=[2, 3, 4], seed=a.seed + int(time.time()) % 10000)
+    anfragen, _ = env.reset()
+    obs_dim, n_akt = env.obs_dim, env.n_aktionen
+    groessen = (obs_dim, *[int(x) for x in a.schichten.split(',')], n_akt)
+    online, target = MLP(groessen, lr=a.lr, seed=a.seed), MLP(groessen, seed=a.seed)
+    target.kopiere_von(online)
+    stand = dict(spiele=0, gradschritte=0, sekunden=0.0, beste=-9.0, groessen=list(groessen))
+    if os.path.exists(ckpt) and not a.neu:
+        alt = lade_checkpoint(ckpt, online, target)
+        if alt.get('groessen') != list(groessen):
+            log(f'Checkpoint hat andere Netzgroesse {alt.get("groessen")} – starte neu (oder --schichten anpassen)')
+            target.kopiere_von(online)
+        else:
+            stand.update(alt)
+            log(f'Fortsetzung: {stand["spiele"]} Partien, {stand["gradschritte"]} Gradientenschritte bisher')
+    else:
+        log('Neuer Lauf')
+    log(f'Netz {groessen}, {a.prozesse} Prozesse x {a.envs} Partien, Ende spaetestens {ende:%H:%M}')
+
+    puffer = ReplayBuffer(a.puffer, obs_dim, n_akt, seed=a.seed)
+    rng = np.random.default_rng(a.seed + stand['spiele'])
+    offen = {}
+    leer_obs, leer_mask = np.zeros(obs_dim, np.float32), np.ones(n_akt, bool)
+    phi = lambda q: a.shaping * q['vp'] / q['target']
+    aufwaermen = 20_000
+    stopp = {'jetzt': False}
+    signal.signal(signal.SIGINT, lambda *_: stopp.update(jetzt=True))
+    csv_pfad = os.path.join(ordner, 'verlauf.csv')
+    t_start, t_bewertung = time.time(), time.time()
+    sek0, verluste = stand['sekunden'], []
+    wach_bleiben(True)
+
+    def trainiere_schritte(n):
+        if len(puffer) < aufwaermen:
+            return
+        for _ in range(n):
+            S, A, R, S2, M2, D = puffer.sample(a.batch)
+            verluste.append(online.trainiere_aktionen(S, A, berechne_ziel(online, target, R, S2, M2, D, a.gamma)))
+            stand['gradschritte'] += 1
+            if stand['gradschritte'] % a.sync_alle == 0:
+                target.kopiere_von(online)
+
+    def bewertung():
+        nonlocal t_bewertung
+        stand['sekunden'] = sek0 + time.time() - t_start
+        ergebnis = {}
+        for n in (2, 3, 4):
+            q, r = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=4242 + n)
+            ergebnis[f'sieg_{n}sp'] = round(q, 3)
+            ergebnis[f'runden_{n}sp'] = round(r, 1)
+        guete = sum(ergebnis[f'sieg_{n}sp'] - 1 / n for n in (2, 3, 4)) / 3
+        zeile = dict(spiele=stand['spiele'], stunden=round(stand['sekunden'] / 3600, 2), gradschritte=stand['gradschritte'],
+                     eps=round(eps, 3), verlust=round(float(np.mean(verluste[-2000:])) if verluste else 0, 5),
+                     **ergebnis, vorsprung=round(guete, 3))
+        neu = not os.path.exists(csv_pfad)
+        with open(csv_pfad, 'a', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=list(zeile.keys()), delimiter=' ')
+            if neu:
+                w.writeheader()
+            w.writerow(zeile)
+        log('  '.join(f'{k}={v}' for k, v in zeile.items()))
+        if guete > stand['beste']:
+            stand['beste'] = guete
+            meta = dict(spiele=stand['spiele'], stunden=zeile['stunden'], vorsprung=round(guete, 3),
+                        **{k: v for k, v in ergebnis.items() if k.startswith('sieg')},
+                        algorithmus='Double-DQN Self-Play, Stufe 1', erstellt=f'{datetime.now():%Y-%m-%d %H:%M}')
+            online.exportiere_json(os.path.join(ordner, 'bestes.json'), meta=meta)
+            if not a.ohne_app_export:
+                os.makedirs(os.path.dirname(MODELL_APP), exist_ok=True)
+                shutil.copyfile(os.path.join(ordner, 'bestes.json'), MODELL_APP)
+            log(f'  -> neues bestes Modell (Vorsprung vor Zufall {guete:+.3f}) exportiert')
+        speichere_checkpoint(ckpt, online, target, stand)
+        t_bewertung = time.time()
+
+    eps = 1.0
+    try:
+        while datetime.now() < ende and not stopp['jetzt']:
+            eps = max(a.eps_ende, 1 - (1 - a.eps_ende) * stand['spiele'] / a.eps_spiele)
+            X = np.stack([q['obs'] for q in anfragen])
+            M = np.stack([q['mask'] for q in anfragen])
+            gierig = maskiere(online.forward(X), M).argmax(axis=1)
+            zufall = rng.random(len(anfragen)) < eps
+            aktionen = [int(rng.choice(np.flatnonzero(q['mask']))) if zufall[k] else int(gierig[k])
+                        for k, q in enumerate(anfragen)]
+            for q, akt in zip(anfragen, aktionen):
+                key = (q['env'], q['pid'])
+                if key in offen:
+                    s0, a0, phi0 = offen[key]
+                    puffer.add(s0, a0, a.gamma * phi(q) - phi0, q['obs'], q['mask'], False)
+                offen[key] = (q['obs'], akt, phi(q))
+            env.step_senden(aktionen)
+            trainiere_schritte(a.schritte_pro_zug)        # Python lernt, waehrend Node spielt
+            anfragen, beendet = env.step_empfangen()
+            for e in beendet:
+                stand['spiele'] += 1
+                for pid in range(e['players']):
+                    key = (e['env'], pid)
+                    if key in offen:
+                        s0, a0, phi0 = offen.pop(key)
+                        puffer.add(s0, a0, e['rewards'][pid] - phi0, leer_obs, leer_mask, True)
+            if time.time() - t_bewertung > a.bewerte_minuten * 60:
+                bewertung()
+        log('Zeit abgelaufen' if not stopp['jetzt'] else 'Abbruch mit Strg+C – speichere')
+        bewertung()
+    finally:
+        env.close()
+        wach_bleiben(False)
+    log(f'Fertig. {stand["spiele"]} Partien insgesamt. Bestes Modell: {MODELL_APP}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

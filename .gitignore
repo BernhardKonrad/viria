@@ -6,3 +6,10 @@ training/ergebnisse/*.npz
 __pycache__
 training/ergebnisse/*.log
 public/models/
+ausarbeitung/*.aux
+ausarbeitung/*.log
+ausarbeitung/*.out
+ausarbeitung/*.toc
+ausarbeitung/*.fls
+ausarbeitung/*.fdb_latexmk
+ausarbeitung/*.synctex.gz

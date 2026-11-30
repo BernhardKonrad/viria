@@ -58,12 +58,61 @@ class VieleViria:
         return self._zerlege(self._lesen())
 
     def step(self, aktionen):
+        self.step_senden(aktionen)
+        return self.step_empfangen()
+
+    # getrennt, damit Node rechnet, waehrend Python trainiert (und mehrere Prozesse parallel laufen)
+    def step_senden(self, aktionen):
         self._senden(dict(cmd='step', actions=[int(a) for a in aktionen]))
+
+    def step_empfangen(self):
         return self._zerlege(self._lesen())
 
     def close(self):
         try:
             self._senden(dict(cmd='close'))
+            self.p.wait(timeout=5)
         except Exception:
-            pass
-        self.p.wait(timeout=5)
+            self.p.kill()
+
+
+class MehrereProzesse:
+    """Mehrere env_server-Prozesse (CPU-Kerne) wie EINE grosse Umgebung.
+
+    Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
+    """
+    def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all'):
+        self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner) for k in range(prozesse)]
+        self.envs = envs
+
+    def _verbinde(self, ergebnisse):
+        anfragen, beendet = [], []
+        for k, (a, b) in enumerate(ergebnisse):
+            for x in a:
+                x['env'] += k * self.envs
+            for x in b:
+                x['env'] += k * self.envs
+            anfragen += a
+            beendet += b
+        return anfragen, beendet
+
+    def reset(self):
+        erg = [t.reset() for t in self.teile]
+        t0 = self.teile[0]
+        self.obs_dim, self.n_aktionen, self.aktions_namen = t0.obs_dim, t0.n_aktionen, t0.aktions_namen
+        return self._verbinde(erg)
+
+    def step_senden(self, aktionen):
+        for k, t in enumerate(self.teile):
+            t.step_senden(aktionen[k * self.envs:(k + 1) * self.envs])
+
+    def step_empfangen(self):
+        return self._verbinde([t.step_empfangen() for t in self.teile])
+
+    def step(self, aktionen):
+        self.step_senden(aktionen)
+        return self.step_empfangen()
+
+    def close(self):
+        for t in self.teile:
+            t.close()
