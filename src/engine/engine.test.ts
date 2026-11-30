@@ -110,15 +110,35 @@ describe('rules', () => {
 });
 
 describe('variants', () => {
-  it('minimal has no cards at all', () => {
-    let s = newGame({ seed: 4, variante: 'minimal', players: Array.from({ length: 3 }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
-    expect(s.deck.length).toBe(0);
-    for (let k = 0; k < 20000 && s.step.t !== 'gameOver'; k++) {
-      const m = nextBotMove(s)!;
-      s = applyAction(s, m.pid, m.action);
-      expect(s.players.every((p) => p.hand.length === 0)).toBe(true);
+  it('minimal has no cards at all, and every game ends (also by standstill)', () => {
+    let stillstaende = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      let s = newGame({ seed, variante: 'minimal', players: Array.from({ length: 2 + (seed % 3) }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+      expect(s.deck.length).toBe(0);
+      let r = seed * 31;
+      const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+      for (let k = 0; k < 20000 && s.step.t !== 'gameOver'; k++) {
+        const m = nextBotMove(s, rnd)!;
+        s = applyAction(s, m.pid, m.action);
+        expect(s.players.every((p) => p.hand.length === 0)).toBe(true);
+      }
+      expect(s.step.t).toBe('gameOver');
+      if (s.log.some((e) => e.text.startsWith('Standstill'))) stillstaende++;
     }
+    console.log(`minimal: ${stillstaende} of 60 games ended in a standstill`);
+  });
+
+  it('standstill: nobody can act any more → most victory points win', () => {
+    let s = setup(game(3, 9));
+    s = structuredClone(s);
+    s.settings.variante = 'minimal';
+    s.deck = []; s.discard = []; s.stack = []; s.resume = null; s.drawAgain = false;
+    for (const p of s.players) { p.house = 0; p.dcBlood = 0; p.dcLymph = 0; p.infected = 0; p.productive = 0; p.hand = []; }
+    s.players[1].latent = 3;
+    s.step = { t: 'cardWindow', humanReady: [] };
+    s = act(s, s.director, { type: 'choosePhase', phase: 'superVirus' });
     expect(s.step.t).toBe('gameOver');
+    if (s.step.t === 'gameOver') expect(s.step.winner).toBe(1);
   });
 
   it('basis 2011 has no transmission and no dendritic cells', () => {

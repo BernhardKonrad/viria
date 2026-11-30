@@ -338,6 +338,25 @@ function dispatch(s: GameState, pid: PlayerId, a: Action) {
 }
 
 // ---------------------------------------------------------------- director turn & cards
+/**
+ * Without cards (Minimal) a game can freeze: if nobody has viruses or infected/productive cells left,
+ * nobody can ever act again. Then the game ends and the most victory points win
+ * (tie: more latent cells, then seat order from the director). With cards a rescue card always comes.
+ */
+function stillstand(s: GameState): boolean {
+  if (hatKarten(s)) return false;
+  const lebendig = s.players.some((p) => p.house + p.dcBlood + p.dcLymph + p.infected + p.productive > 0);
+  if (lebendig) return false;
+  const sieger = seatOrder(s, s.director).reduce((best, pid) => {
+    const [a, b] = [victoryPoints(s, pid), victoryPoints(s, best)];
+    return a > b || (a === b && s.players[pid].latent > s.players[best].latent) ? pid : best;
+  });
+  log(s, 'Standstill: no strain can spread any more. The most victory points win.', { kind: 'phase' });
+  log(s, `${nm(s, sieger)} wins with ${victoryPoints(s, sieger)} victory points.`, { player: sieger, kind: 'win' });
+  s.step = { t: 'gameOver', winner: sieger };
+  return true;
+}
+
 function startDirectorTurn(s: GameState, director: PlayerId, first = false) {
   s.director = director;
   if (!first && director === 0) s.round++;
@@ -353,6 +372,7 @@ function startDirectorTurn(s: GameState, director: PlayerId, first = false) {
       } else log(s, 'Pre-Exposure Prophylaxis wears off — transmission is possible again.');
     }
   }
+  if (stillstand(s)) return;
   log(s, `${nm(s, director)} is the director.`, { player: director, kind: 'phase' });
   directorDraw(s);
 }

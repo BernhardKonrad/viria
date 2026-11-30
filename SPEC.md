@@ -46,3 +46,12 @@ Spontaneous Activation ×4, Remove Super Virus ×3, Protection ×5, Superinfecti
 Virus Takeover ×4, Resistance Mutation ×3, Director's Bonus ×3.
 Resistance costs: Infected T-cells 2 MP + 3 V, viruses in house 3 MP + 5 V,
 Latent T-cells 4 MP + 7 V.
+
+## Variants (added 30.11.)
+- **Minimal**: no personal cards, no treatments.
+- **Basic 2011**: the simplified version of the 2011 manual — no transmission phase, no dendritic cells.
+- **Original**: full rules.
+- **Standstill (Minimal only)**: if no player has viruses (house or dendritic cells), infected or productive
+  cells left, nobody can act again → the game ends; most victory points win (tie: more latent cells, then
+  seat order from the director). With cards this cannot happen for good (rescue cards keep coming).
+  Note: with rule bots ~1 in 5 Minimal games ends this way — a candidate for a rule tweak.
