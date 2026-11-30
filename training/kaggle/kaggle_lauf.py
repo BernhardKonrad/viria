@@ -27,7 +27,8 @@ def namen(name):
     'kaggle' behaelt die alten Namen (erster Lauf)."""
     if name == 'kaggle':
         return 'viria-training', 'viria-training-run'
-    return f'viria-{name}', f'viria-{name}-run'
+    # Kaggle leitet die Adresse aus dem Titel ab ("Viria Training Run <name>") -> genau so benennen
+    return f'viria-training-{name.lower()}', f'viria-training-run-{name.lower()}'
 
 
 def kaggle(*args, check=True):
