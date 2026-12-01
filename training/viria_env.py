@@ -34,7 +34,7 @@ class VieleViria:
             self.cfg['lehrerModell'] = os.path.abspath(lehrer_modell)
         if pool:
             self.cfg['pool'] = VieleViria.pool_pfade(pool)
-        self.p = subprocess.Popen(['node', SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen(['node', '--max-old-space-size=6144', SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding='utf-8', bufsize=1)
         self.obs_dim = self.n_aktionen = None
         self.aktions_namen = []
@@ -88,6 +88,7 @@ class VieleViria:
     def pool_bestaetigt(self):
         m = self._lesen()
         assert m.get('ok'), m
+        return m
 
     def close(self):
         try:
@@ -140,8 +141,7 @@ class MehrereProzesse:
         """Nur zwischen step_empfangen und step_senden aufrufen."""
         for t in self.teile:
             t.pool_setzen(pool)
-        for t in self.teile:
-            t.pool_bestaetigt()
+        return [t.pool_bestaetigt() for t in self.teile]
 
     def close(self):
         for t in self.teile:

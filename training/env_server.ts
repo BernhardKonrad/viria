@@ -224,7 +224,11 @@ rl.on('line', (line) => {
       send({ requests: requests(), ended });
     } else if (msg.cmd === 'pool') {
       cfg.pool = msg.pool;
-      send({ ok: true });
+      // Speicher: Netze, die nicht mehr im Pool sind (und kein Lehrer), aus dem Cache werfen.
+      // Laufende Partien behalten ihre Referenz, bis sie enden. (Ursache des OOM in Lauf ligaA.)
+      const behalten = new Set<string>([...(cfg.pool ?? []).map((p) => p.pfad), cfg.gegner, cfg.lehrerModell ?? '']);
+      for (const k of [...netzCache.keys()]) if (!behalten.has(k)) netzCache.delete(k);
+      send({ ok: true, netze: netzCache.size, heapMB: Math.round(process.memoryUsage().heapUsed / 1e6) });
     } else if (msg.cmd === 'close') {
       process.exit(0);
     } else send({ error: `unknown cmd ${msg.cmd}` });

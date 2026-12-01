@@ -181,7 +181,9 @@ def main():
     # ---- Liga: eingefrorene Generationen als Gegner (nur bei --lerner zufall1)
     gen_ordner = os.path.join(ordner, 'generationen')
     os.makedirs(gen_ordner, exist_ok=True)
-    liga = {k: float(v) for k, v in (x.split(':') for x in a.liga.split(','))}
+    # Eintraege: regel / stufe1 / generationen (Schluesselwoerter) oder ein Pfad zu einem Modell-JSON
+    liga = {k: float(v) for k, v in (x.rsplit(':', 1) for x in a.liga.split(','))}
+    STICHWORTE = ('regel', 'stufe1', 'generationen')
 
     def liga_aktualisieren():
         gens = sorted(f for f in os.listdir(gen_ordner) if f.endswith('.json'))[-5:]
@@ -190,10 +192,16 @@ def main():
             pool.append((a.lehrer_modell or a.vergleichs_modell, liga.get('stufe1', 0)))
         for g in gens:
             pool.append((os.path.join(gen_ordner, g), liga.get('generationen', 0) / len(gens)))
+        for k, v in liga.items():
+            if k not in STICHWORTE:
+                if not os.path.exists(k):
+                    raise SystemExit(f'Liga-Modell nicht gefunden: {k}')
+                pool.append((k, v))
         pool = [(p_, g_) for p_, g_ in pool if g_ > 0]
         if a.lerner == 'zufall1' and pool:
-            env.pool_setzen(pool)
-            log('Liga: ' + ', '.join(f'{os.path.basename(p_)} {g_:.2f}' for p_, g_ in pool))
+            antworten = env.pool_setzen(pool)
+            heap = max(x.get('heapMB', 0) for x in antworten)
+            log('Liga: ' + ', '.join(f'{os.path.basename(p_)} {g_:.2f}' for p_, g_ in pool) + f'  (Speicher Node max {heap} MB)')
 
     def generation_einfrieren():
         n = len([f for f in os.listdir(gen_ordner) if f.endswith('.json')])

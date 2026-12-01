@@ -23,6 +23,7 @@ def main():
     p.add_argument('--checkpoint', help='Name eines lokalen Laufs (training/ergebnisse/<name>/checkpoint.npz) zum Fortsetzen')
     p.add_argument('--ziel', default=os.path.join(HIER, 'viria-training.zip'))
     p.add_argument('--modell', help='Modell-JSON, das als start_modell.json mitkommt (Startpunkt/Vergleich fuer Stufe 2)')
+    p.add_argument('--zusatz', nargs='*', default=[], help='weitere Modell-JSONs -> im Paket unter modelle/<name>.json')
     a = p.parse_args()
 
     print('Baue Umgebungsserver aus der aktuellen Engine ...')
@@ -33,6 +34,9 @@ def main():
             z.write(os.path.join(TRAINING, f), f)
         z.write(os.path.join(TRAINING, 'build', 'env_server.mjs'), 'build/env_server.mjs')
         z.write(os.path.join(HIER, 'kaggle_start.py'), 'kaggle_start.py')
+        for f in a.zusatz:
+            z.write(f, 'modelle/' + os.path.basename(f))
+            print('Zusatzmodell eingepackt:', 'modelle/' + os.path.basename(f))
         if a.modell:
             z.write(a.modell, 'start_modell.json')
             print('Startmodell eingepackt:', a.modell)

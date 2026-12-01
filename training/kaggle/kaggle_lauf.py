@@ -83,6 +83,8 @@ def starten(a):
             befehl += ['--checkpoint', a.checkpoint]
         if a.start_modell:
             befehl += ['--modell', a.start_modell]
+        if a.zusatz:
+            befehl += ['--zusatz', *a.zusatz]
         subprocess.run(befehl, check=True)
         ds = os.path.join(tmp, 'dataset')
         with zipfile.ZipFile(zip_pfad) as z:
@@ -161,6 +163,7 @@ if __name__ == '__main__':
     s.add_argument('--stufe', type=int, choices=[1, 2], default=1)
     s.add_argument('--variante', choices=['minimal', 'basis2011', 'original'], default='original')
     s.add_argument('--start-modell', help='Modell-JSON als Startpunkt und Vergleich (Stufe 2: das Stufe-1-Netz)')
+    s.add_argument('--zusatz', nargs='*', default=[], help='weitere Modelle fuers Paket (auf Kaggle unter modelle/<name>.json)')
     s.add_argument('--name', default='kaggle', help='Ergebnisordner auf Kaggle (z.B. kaggle2 fuer Stufe 2)')
     st = sp.add_parser('status')
     st.add_argument('--name', default='kaggle')
