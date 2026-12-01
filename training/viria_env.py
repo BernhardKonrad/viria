@@ -22,7 +22,7 @@ SERVER = os.path.join(HIER, 'build', 'env_server.mjs')
 
 class VieleViria:
     def __init__(self, envs=64, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False):
+                 lehrer=False, lehrer_modell=None, pool=None):
         """stufe 1|2: welche Entscheidungen das Netz trifft. gegner: 'regel' oder Pfad zu einem
         Modell-JSON – spielt die Sitze, die nicht lernen (nur bei lerner=[...] relevant)."""
         if not os.path.exists(SERVER):
@@ -30,6 +30,10 @@ class VieleViria:
         self.cfg = dict(cmd='init', envs=envs, players=spieler, targetVP=ziel_vp, seed=seed, learners=lerner,
                         stufe=stufe, gegner=os.path.abspath(gegner) if gegner != 'regel' else 'regel', variante=variante,
                         lehrer=lehrer)
+        if lehrer_modell:
+            self.cfg['lehrerModell'] = os.path.abspath(lehrer_modell)
+        if pool:
+            self.cfg['pool'] = VieleViria.pool_pfade(pool)
         self.p = subprocess.Popen(['node', SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding='utf-8', bufsize=1)
         self.obs_dim = self.n_aktionen = None
@@ -73,6 +77,18 @@ class VieleViria:
     def step_empfangen(self):
         return self._zerlege(self._lesen())
 
+    @staticmethod
+    def pool_pfade(pool):
+        return [dict(pfad=p if p == 'regel' else os.path.abspath(p), gewicht=float(g)) for p, g in pool]
+
+    def pool_setzen(self, pool):
+        """Neuer Gegnerpool fuer die naechsten Partien: Liste aus (pfad|'regel', gewicht)."""
+        self._senden(dict(cmd='pool', pool=VieleViria.pool_pfade(pool)))
+
+    def pool_bestaetigt(self):
+        m = self._lesen()
+        assert m.get('ok'), m
+
     def close(self):
         try:
             self._senden(dict(cmd='close'))
@@ -87,8 +103,9 @@ class MehrereProzesse:
     Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
     """
     def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False):
-        self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante, lehrer) for k in range(prozesse)]
+                 lehrer=False, lehrer_modell=None, pool=None):
+        self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante, lehrer,
+                                 lehrer_modell, pool) for k in range(prozesse)]
         self.envs = envs
 
     def _verbinde(self, ergebnisse):
@@ -118,6 +135,13 @@ class MehrereProzesse:
     def step(self, aktionen):
         self.step_senden(aktionen)
         return self.step_empfangen()
+
+    def pool_setzen(self, pool):
+        """Nur zwischen step_empfangen und step_senden aufrufen."""
+        for t in self.teile:
+            t.pool_setzen(pool)
+        for t in self.teile:
+            t.pool_bestaetigt()
 
     def close(self):
         for t in self.teile:

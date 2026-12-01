@@ -128,6 +128,14 @@ def main():
                    help='Lernen aus Demonstrationen: ueber so viele Partien zieht sich der Regel-Bot als Lehrer '
                         'fuer die NEUEN Entscheidungen (Karten, Mutation, Transitionszahl ...) zurueck. 0 = aus')
     p.add_argument('--lehrer-gewicht', type=float, default=1.0, help='Gewicht des Demonstrations-Verlusts')
+    p.add_argument('--lehrer-modell', help='Stufe-1-Netz als zweiter Lehrer fuer die ALTEN Entscheidungen (gegen Vergessen)')
+    p.add_argument('--lehrer-modell-spiele', type=int, default=60000, help='ueber so viele Partien wird seine Bindung gelockert')
+    p.add_argument('--lehrer-rest', type=float, default=0.1, help='Restgewicht beider Lehrer nach dem Lockern')
+    p.add_argument('--lerner', choices=['all', 'zufall1'], default='all',
+                   help='all = reines Self-Play; zufall1 = je Partie lernt EIN Sitz, die anderen kommen aus der Liga')
+    p.add_argument('--liga', default='regel:0.25,stufe1:0.25,generationen:0.5',
+                   help='Gegnerpool fuer zufall1: Gewichte fuer Regel-Bot, Stufe-1-Netz und eingefrorene Generationen')
+    p.add_argument('--generation-minuten', type=float, default=120, help='so oft wird eine neue Generation eingefroren')
     a = p.parse_args()
 
     ordner = os.path.join(HIER, 'ergebnisse', a.name)
@@ -137,7 +145,7 @@ def main():
     ende = datetime.now() + timedelta(hours=a.stunden)
 
     env = MehrereProzesse(a.prozesse, a.envs, spieler=[2, 3, 4], seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
-                          lehrer=a.lehrer_spiele > 0)
+                          lehrer=a.lehrer_spiele > 0 or bool(a.lehrer_modell), lehrer_modell=a.lehrer_modell, lerner=a.lerner)
     anfragen, _ = env.reset()
     obs_dim, n_akt = env.obs_dim, env.n_aktionen
     start = MLP.aus_json(a.start_modell) if a.start_modell else None
@@ -166,6 +174,31 @@ def main():
         target.kopiere_von(online)
     log(f'Netz {groessen}, {a.prozesse} Prozesse x {a.envs} Partien, Ende spaetestens {ende:%H:%M}')
 
+    # ---- Liga: eingefrorene Generationen als Gegner (nur bei --lerner zufall1)
+    gen_ordner = os.path.join(ordner, 'generationen')
+    os.makedirs(gen_ordner, exist_ok=True)
+    liga = {k: float(v) for k, v in (x.split(':') for x in a.liga.split(','))}
+
+    def liga_aktualisieren():
+        gens = sorted(f for f in os.listdir(gen_ordner) if f.endswith('.json'))[-5:]
+        pool = [('regel', liga.get('regel', 0))]
+        if a.lehrer_modell or a.vergleichs_modell:
+            pool.append((a.lehrer_modell or a.vergleichs_modell, liga.get('stufe1', 0)))
+        for g in gens:
+            pool.append((os.path.join(gen_ordner, g), liga.get('generationen', 0) / len(gens)))
+        pool = [(p_, g_) for p_, g_ in pool if g_ > 0]
+        if a.lerner == 'zufall1' and pool:
+            env.pool_setzen(pool)
+            log('Liga: ' + ', '.join(f'{os.path.basename(p_)} {g_:.2f}' for p_, g_ in pool))
+
+    def generation_einfrieren():
+        n = len([f for f in os.listdir(gen_ordner) if f.endswith('.json')])
+        online.exportiere_json(os.path.join(gen_ordner, f'gen_{n:02d}.json'), meta=dict(spiele=stand['spiele']))
+        liga_aktualisieren()
+
+    t_generation = time.time()
+    generation_einfrieren()
+
     puffer = ReplayBuffer(a.puffer, obs_dim, n_akt, seed=a.seed)
     rng = np.random.default_rng(a.seed + stand['spiele'])
     offen = {}
@@ -183,14 +216,24 @@ def main():
         """Wahrscheinlichkeit, dass der Lehrer eine neue Entscheidung uebernimmt: faellt linear auf 0."""
         return max(0.0, 1 - stand['spiele'] / a.lehrer_spiele) if a.lehrer_spiele > 0 else 0.0
 
+    def netz_lehrer_anteil():
+        """Bindung an das Stufe-1-Netz (alte Entscheidungen): faellt langsamer."""
+        return max(0.0, 1 - stand['spiele'] / a.lehrer_modell_spiele) if a.lehrer_modell else 0.0
+
+    passiv = []          # Fruehwarnung: Anteil "pass"/"Zug beenden" an den eigenen Zuegen
+    runden_training = []
+
     def trainiere_schritte(n):
         if len(puffer) < aufwaermen:
             return
         for _ in range(n):
-            if a.lehrer_spiele > 0:
-                S, A, R, S2, M2, D, AE, MS = puffer.sample(a.batch, mit_lehrer=True)
-                # Demonstrationsverlust voll, solange der Lehrer mitspielt, danach schwach weiter (verhindert Vergessen)
-                gewicht = a.lehrer_gewicht * max(lehrer_anteil(), 0.1)
+            if a.lehrer_spiele > 0 or a.lehrer_modell:
+                S, A, R, S2, M2, D, AE, MS, AK = puffer.sample(a.batch, mit_lehrer=True)
+                # Demonstrationsverlust je nach Lehrer: Regel-Bot (neue Entscheidungen) und Stufe-1-Netz (alte);
+                # beide werden gelockert, bleiben aber mit einem Rest erhalten (verhindert Vergessen)
+                w_regel = a.lehrer_gewicht * max(lehrer_anteil(), a.lehrer_rest) if a.lehrer_spiele > 0 else 0.0
+                w_netz = a.lehrer_gewicht * max(netz_lehrer_anteil(), a.lehrer_rest) if a.lehrer_modell else 0.0
+                gewicht = np.where(AK == 1, w_regel, np.where(AK == 2, w_netz, 0.0)).astype(np.float32)
                 verluste.append(online.trainiere_mit_marge(S, A, berechne_ziel(online, target, R, S2, M2, D, a.gamma),
                                                            AE, MS, gewicht=gewicht))
             else:
@@ -209,6 +252,7 @@ def main():
             ergebnis[f'sieg_{n}sp'] = round(q, 3)
             ergebnis[f'runden_{n}sp'] = round(r, 1)
         guete = sum(ergebnis[f'sieg_{n}sp'] - 1 / n for n in (2, 3, 4)) / 3
+        guete_regel = guete
         if a.vergleichs_modell:
             # zusaetzlich gegen das gespeicherte Netz (z.B. Stufe 1) – die ehrlichere Messlatte
             for n in (2, 3):
@@ -216,10 +260,14 @@ def main():
                                gegner=a.vergleichs_modell, variante=a.variante)
                 ergebnis[f'vs_modell_{n}sp'] = round(q, 3)
             guete_modell = sum(ergebnis[f'vs_modell_{n}sp'] - 1 / n for n in (2, 3)) / 2
-            guete = (guete + guete_modell) / 2
+            # bestes Modell = das, was das Stufe-1-Netz am deutlichsten schlaegt (Regel-Bot nur als Gleichstandsbrecher)
+            guete = guete_modell + 0.01 * guete_regel
         zeile = dict(spiele=stand['spiele'], stunden=round(stand['sekunden'] / 3600, 2), gradschritte=stand['gradschritte'],
                      eps=round(eps, 3), verlust=round(float(np.mean(verluste[-2000:])) if verluste else 0, 5),
-                     lehrer=round(lehrer_anteil(), 3), lehrer_treffer=round(float(np.mean(treffer[-20000:])), 3) if treffer else 0,
+                     lehrer=round(lehrer_anteil(), 3), lehrer_netz=round(netz_lehrer_anteil(), 3),
+                     lehrer_treffer=round(float(np.mean(treffer[-20000:])), 3) if treffer else 0,
+                     passiv=round(float(np.mean(passiv[-20000:])), 3) if passiv else 0,
+                     runden_training=round(float(np.mean(runden_training[-500:])), 1) if runden_training else 0,
                      **ergebnis, vorsprung=round(guete, 3))
         neu = not os.path.exists(csv_pfad)
         with open(csv_pfad, 'a', newline='') as f:
@@ -248,6 +296,7 @@ def main():
             zufall = rng.random(len(anfragen)) < eps
             aktionen = [int(rng.choice(np.flatnonzero(q['mask']))) if zufall[k] else int(gierig[k])
                         for k, q in enumerate(anfragen)]
+            passiv.extend(int(x) in (15, 85) for x in gierig)
             if a.lehrer_spiele > 0:
                 beta = lehrer_anteil()
                 for k, q in enumerate(anfragen):
@@ -258,9 +307,9 @@ def main():
             for q, akt in zip(anfragen, aktionen):
                 key = (q['env'], q['pid'])
                 if key in offen:
-                    s0, a0, phi0, ae0, m0 = offen[key]
-                    puffer.add(s0, a0, a.gamma * phi(q) - phi0, q['obs'], q['mask'], False, ae0, m0)
-                offen[key] = (q['obs'], akt, phi(q), q.get('lehrer', -1) if q.get('neu') else -1, q['mask'])
+                    s0, a0, phi0, ae0, m0, ak0 = offen[key]
+                    puffer.add(s0, a0, a.gamma * phi(q) - phi0, q['obs'], q['mask'], False, ae0, m0, ak0)
+                offen[key] = (q['obs'], akt, phi(q), q.get('lehrer', -1), q['mask'], q.get('lehrerArt', 0))
             env.step_senden(aktionen)
             trainiere_schritte(a.schritte_pro_zug)        # Python lernt, waehrend Node spielt
             anfragen, beendet = env.step_empfangen()
@@ -269,10 +318,14 @@ def main():
                 for pid in range(e['players']):
                     key = (e['env'], pid)
                     if key in offen:
-                        s0, a0, phi0, ae0, m0 = offen.pop(key)
-                        puffer.add(s0, a0, e['rewards'][pid] - phi0, leer_obs, leer_mask, True, ae0, m0)
+                        s0, a0, phi0, ae0, m0, ak0 = offen.pop(key)
+                        puffer.add(s0, a0, e['rewards'][pid] - phi0, leer_obs, leer_mask, True, ae0, m0, ak0)
+                runden_training.append(e['rounds'])
             if time.time() - t_bewertung > a.bewerte_minuten * 60:
                 bewertung()
+            if a.lerner == 'zufall1' and time.time() - t_generation > a.generation_minuten * 60:
+                t_generation = time.time()
+                generation_einfrieren()
         log('Zeit abgelaufen' if not stopp['jetzt'] else 'Abbruch mit Strg+C – speichere')
         bewertung()
     finally:

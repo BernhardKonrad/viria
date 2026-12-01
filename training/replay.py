@@ -19,13 +19,15 @@ class ReplayBuffer:
         # Lernen aus Demonstrationen (DQfD): Zug des Lehrers (-1 = keiner) und erlaubte Zuege in s
         self.AE = np.full(kapazitaet, -1, np.int64)
         self.M = np.zeros((kapazitaet, n_aktionen), bool)
+        self.AK = np.zeros(kapazitaet, np.int8)        # Art des Lehrers: 0 keiner, 1 Regel-Bot, 2 Stufe-1-Netz
         self.kap, self.i, self.n = kapazitaet, 0, 0
         self.rng = np.random.default_rng(seed)
 
-    def add(self, s, a, r, s2, m2, done, ae=-1, m=None):
+    def add(self, s, a, r, s2, m2, done, ae=-1, m=None, ak=0):
         j = self.i
         self.S[j], self.A[j], self.R[j], self.S2[j], self.M2[j], self.D[j] = s, a, r, s2, m2, done
         self.AE[j] = ae
+        self.AK[j] = ak
         if m is not None:
             self.M[j] = m
         self.i = (self.i + 1) % self.kap
@@ -38,4 +40,4 @@ class ReplayBuffer:
         idx = self.rng.integers(0, self.n, k)
         teil = (self.S[idx].astype(np.float32), self.A[idx], self.R[idx],
                 self.S2[idx].astype(np.float32), self.M2[idx], self.D[idx])
-        return teil + (self.AE[idx], self.M[idx]) if mit_lehrer else teil
+        return teil + (self.AE[idx], self.M[idx], self.AK[idx]) if mit_lehrer else teil

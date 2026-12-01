@@ -1,68 +1,109 @@
 // Gym-like environment server for Python. Runs many Viria games in parallel and speaks
 // JSON lines over stdin/stdout. Bundled with esbuild (npm run build:env).
 //
-//   -> {"cmd":"init","envs":64,"players":3,"targetVP":8,"seed":1,"learners":"all"|[0],
-//       "stufe":1|2, "gegner":"regel"|"<pfad zu einem Modell.json>"}
+//   -> {"cmd":"init","envs":64,"players":3,"targetVP":8,"seed":1,"learners":"all"|[0]|"zufall1",
+//       "stufe":1|2, "variante":"original", "gegner":"regel"|"<modell.json>",
+//       "pool":[{"pfad":"regel"|"<modell.json>","gewicht":1}, ...],     (Liga, optional)
+//       "lehrer":true, "lehrerModell":"<stufe-1-modell.json>"}            (Lehrer, optional)
 //   <- {"obsSize":..,"nActions":..,"actionNames":[..]}  then a "requests" message
 //   -> {"cmd":"step","actions":[a_env0, a_env1, ...]}     (one action per pending request)
-//   <- {"requests":[{env,pid,obs,mask,vp}...],"ended":[{env,rewards,winner,vp,rounds}...]}
+//   <- {"requests":[{env,pid,obs,mask,vp,lehrer,lehrerArt}...],"ended":[{env,rewards,winner,...}...]}
+//   -> {"cmd":"pool","pool":[...]}                        (new opponent pool for the next games)
 //
 // Every env always has exactly one pending decision for a learner seat. Finished games are
 // reported in "ended" (before that env's new request) and restarted automatically.
-// learners = "all": self-play, every seat is the network. learners = [0]: seat 0 is the
-// network, all other seats are the opponent ("gegner"): the rule bot, or a saved network.
+//
+// Seats: "all" = pure self-play. [0] = seat 0 learns, the others are played by the opponent.
+// "zufall1" = in every game ONE random seat learns, every other seat gets an opponent drawn from
+// the pool (rule bot, saved networks, frozen earlier generations) – the "league".
+//
+// Teachers (stage 2): new decisions (cards, Protection, mutation, transition number, Director's
+// Bonus, passing) → rule bot (lehrerArt 1); old decisions (phase choice, actions in phases, bids)
+// → the stage-1 network if "lehrerModell" is given (lehrerArt 2).
 import * as fs from 'node:fs';
 import * as readline from 'node:readline';
 import { applyAction, newGame, victoryPoints } from '../src/engine/engine';
+import { chooseCardPlay } from '../src/engine/bot';
 import {
-  ACTION_NAMES, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
+  ACTION_NAMES, forward, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
   stufeOf, type MLPWeights, type Stufe,
 } from '../src/engine/rl';
 import type { Action, GameState, PlayerId, Variante } from '../src/engine/types';
 
-interface Env { s: GameState; pid: PlayerId; seed: number }
+type Politik = { name: string; netz: MLPWeights | null };          // netz null = rule bot
+interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[] }
+interface PoolEintrag { pfad: string; gewicht: number }
 interface Config {
-  envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | number[];
-  stufe: Stufe; gegner: string; variante: Variante; lehrer: boolean;
+  envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | 'zufall1' | number[];
+  stufe: Stufe; gegner: string; variante: Variante; lehrer: boolean; lehrerModell?: string; pool?: PoolEintrag[];
 }
 
 let cfg: Config;
 let envs: Env[] = [];
 let seedCounter = 0;
 let rngState = 1;
-let gegnerNetz: MLPWeights | null = null;
+let lehrerNetz: MLPWeights | null = null;
+const netzCache = new Map<string, MLPWeights>();
 const rnd = () => { rngState = (rngState * 16807) % 2147483647; return rngState / 2147483647; };
 const MAX_DECISIONS = 8000;
+const REGEL: Politik = { name: 'regel', netz: null };
 
-const isLearner = (pid: PlayerId) => cfg.learners === 'all' || cfg.learners.includes(pid);
+function ladeNetz(pfad: string): MLPWeights {
+  let n = netzCache.get(pfad);
+  if (!n) { n = JSON.parse(fs.readFileSync(pfad, 'utf8')) as MLPWeights; netzCache.set(pfad, n); }
+  return n;
+}
+function politik(pfad: string): Politik {
+  return pfad === 'regel' ? REGEL : { name: pfad.split(/[\\/]/).pop()!.replace(/\.json$/, ''), netz: ladeNetz(pfad) };
+}
 
-function freshGame(): { s: GameState; seed: number } {
+/** Opponent for one seat: drawn from the pool by weight (or the single "gegner"). */
+function zieheGegner(): Politik {
+  const pool = cfg.pool?.length ? cfg.pool : [{ pfad: cfg.gegner, gewicht: 1 }];
+  const summe = pool.reduce((a, p) => a + p.gewicht, 0);
+  let r = rnd() * summe;
+  for (const p of pool) { r -= p.gewicht; if (r <= 0) return politik(p.pfad); }
+  return politik(pool[pool.length - 1].pfad);
+}
+
+function freshGame(): Env {
   const seed = cfg.seed * 1_000_003 + seedCounter++;
   const n = Array.isArray(cfg.players) ? cfg.players[seed % cfg.players.length] : cfg.players;
   const s = newGame({
     seed, targetVP: cfg.targetVP, variante: cfg.variante,
     players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })),
   });
-  return { s, seed };
+  let sitze: (Politik | 'lerner')[];
+  if (cfg.learners === 'all') sitze = Array(n).fill('lerner');
+  else if (cfg.learners === 'zufall1') {
+    const l = Math.floor(rnd() * n);
+    sitze = Array.from({ length: n }, (_, i) => (i === l ? 'lerner' : zieheGegner()));
+  } else {
+    const ls = cfg.learners;
+    sitze = Array.from({ length: n }, (_, i) => (ls.includes(i) ? 'lerner' : zieheGegner()));
+  }
+  return { s, seed, pid: -1, sitze };
 }
 
 function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
 
-/** Move of a non-learner seat for a decision that is "core" in this stage. */
-function gegnerZug(s: GameState, pid: PlayerId): Action {
-  if (!gegnerNetz) return ruleMoveFor(s, pid, rnd);
-  // a saved network as opponent: it decides what its own stage covers, the rule bot the rest
+/** Move of a non-learner seat. A saved network decides what its own stage covers, the rule bot the rest. */
+function gegnerZug(s: GameState, pid: PlayerId, p: Politik): Action {
+  if (!p.netz) return ruleMoveFor(s, pid, rnd);
+  if (stufeOf(p.netz) === 2) return neuralAction(p.netz, s, pid);
   const st = s.step;
-  if (stufeOf(gegnerNetz) === 2) return neuralAction(gegnerNetz, s, pid);
-  const kern = st.t === 'phaseTurn' || st.t === 'transmission' || (st.t === 'cardWindow' && pid === s.director);
   if (st.t === 'cardWindow') {
     const regel = ruleMoveFor(s, pid, rnd);
     if (regel.type === 'playCard' || pid !== s.director) return regel;
+    return neuralAction(p.netz, s, pid);
   }
-  return kern ? neuralAction(gegnerNetz, s, pid) : ruleMoveFor(s, pid, rnd);
+  return st.t === 'phaseTurn' || st.t === 'transmission' ? neuralAction(p.netz, s, pid) : ruleMoveFor(s, pid, rnd);
 }
 
-interface Ended { env: number; rewards: number[]; winner: number; vp: number[]; rounds: number; players: number }
+interface Ended {
+  env: number; rewards: number[]; winner: number; vp: number[]; rounds: number; players: number;
+  lerner: number[]; gegner: string[];
+}
 
 /** Advance until a learner decision is pending. Restarts finished games. */
 function advance(i: number, ended: Ended[]) {
@@ -77,13 +118,15 @@ function advance(i: number, ended: Ended[]) {
         env: i, winner, rounds: e.s.round, players: n,
         vp: e.s.players.map((p) => victoryPoints(e.s, p.id)),
         rewards: e.s.players.map((p) => (winner < 0 ? 0 : p.id === winner ? 1 : -1 / (n - 1))),
+        lerner: e.sitze.flatMap((x, k) => (x === 'lerner' ? [k] : [])),
+        gegner: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
       });
-      const g = freshGame();
-      envs[i] = e = { s: g.s, seed: g.seed, pid: -1 };
+      envs[i] = e = freshGame();
       continue;
     }
-    if (d.kind === 'core' && isLearner(d.pid)) { e.pid = d.pid; return; }
-    const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid);
+    const sitz = d.kind === 'core' ? e.sitze[d.pid] : null;
+    if (sitz === 'lerner') { e.pid = d.pid; return; }
+    const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid, sitz as Politik);
     e.s = applyAction(e.s, d.pid, action);
     trim(e.s);
   }
@@ -92,12 +135,10 @@ function advance(i: number, ended: Ended[]) {
 const gleich = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * Lehrer (DQfD): welcher Katalog-Zug entspricht dem, was der Regel-Bot hier tun wuerde?
- * Exakt gleiche Engine-Aktion bevorzugt; sonst die naechstliegende (gleiche Karte, aehnliche
- * Mutationsverteilung). -1, wenn es keine Entsprechung gibt.
+ * Rule-bot teacher: which catalogue move corresponds to what the rule bot would do here?
+ * Exactly equal engine action preferred, else the closest (same card, similar mutation split).
  */
-function lehrerIndex(s: GameState, pid: PlayerId, mask: Uint8Array): number {
-  const regel = ruleMoveFor(s, pid, rnd);
+function regelLehrer(s: GameState, pid: PlayerId, mask: Uint8Array, regel = ruleMoveFor(s, pid, rnd)): number {
   let bester = -1, abstand = Infinity;
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
@@ -116,19 +157,39 @@ function lehrerIndex(s: GameState, pid: PlayerId, mask: Uint8Array): number {
   return abstand < 50 ? bester : -1;
 }
 
-/** Entscheidungen, die es erst in Stufe 2 gibt (dort hilft der Lehrer). */
-function neueEntscheidung(s: GameState): boolean {
+/** Stage-1 network teacher: its best move (indices 0..41 mean the same in stage 2). */
+function netzLehrer(s: GameState, pid: PlayerId, mask2: Uint8Array): number {
+  const q = forward(lehrerNetz!, observe(s, pid, 1));
+  const m = legalMask(s, pid, 1);
+  let best = -1;
+  for (let i = 0; i < m.length; i++) if (m[i] && mask2[i] && (best < 0 || q[i] > q[best])) best = i;
+  return best;
+}
+
+/** Teacher move and kind (0 none, 1 rule bot for new decisions, 2 stage-1 net for old decisions). */
+function lehrer(s: GameState, pid: PlayerId, mask: Uint8Array): [number, number] {
   const t = s.step.t;
-  return t === 'cardWindow' || t === 'reaction' || t === 'directorBonusOffer' || t === 'placeMutation' || t === 'chooseTransitionNumber';
+  if (cfg.stufe === 2) {
+    if (t === 'cardWindow') {
+      const karte = chooseCardPlay(s, pid);
+      if (karte) return [regelLehrer(s, pid, mask, karte), 1];
+      if (pid !== s.director) return [regelLehrer(s, pid, mask, { type: 'pass' }), 1];
+      return lehrerNetz ? [netzLehrer(s, pid, mask), 2] : [regelLehrer(s, pid, mask), 1];
+    }
+    if (t === 'reaction' || t === 'directorBonusOffer' || t === 'placeMutation' || t === 'chooseTransitionNumber')
+      return [regelLehrer(s, pid, mask), 1];
+  }
+  return lehrerNetz ? [netzLehrer(s, pid, mask), 2] : [-1, 0];
 }
 
 function requests() {
   return envs.map((e, i) => {
     const mask = legalMask(e.s, e.pid, cfg.stufe);
+    const [l, art] = cfg.lehrer ? lehrer(e.s, e.pid, mask) : [-1, 0];
     return {
       env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(mask),
       vp: victoryPoints(e.s, e.pid), target: e.s.settings.targetVP,
-      ...(cfg.lehrer ? { lehrer: lehrerIndex(e.s, e.pid, mask), neu: cfg.stufe === 2 && neueEntscheidung(e.s) } : {}),
+      ...(cfg.lehrer ? { lehrer: l, lehrerArt: l >= 0 ? art : 0, neu: art === 1 } : {}),
     };
   });
 }
@@ -141,12 +202,13 @@ rl.on('line', (line) => {
     const msg = JSON.parse(line.replace(/^﻿/, ''));
     if (msg.cmd === 'init') {
       cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', stufe: 1, gegner: 'regel', variante: 'original', lehrer: false, ...msg };
-      gegnerNetz = cfg.gegner && cfg.gegner !== 'regel' ? JSON.parse(fs.readFileSync(cfg.gegner, 'utf8')) : null;
+      lehrerNetz = cfg.lehrerModell ? ladeNetz(cfg.lehrerModell) : null;
+      if (lehrerNetz && stufeOf(lehrerNetz) !== 1) throw new Error('lehrerModell muss ein Stufe-1-Netz sein');
       rngState = (cfg.seed % 2147483646) + 1;
       seedCounter = 0;
       envs = [];
       const ended: Ended[] = [];
-      for (let i = 0; i < cfg.envs; i++) { const g = freshGame(); envs.push({ s: g.s, seed: g.seed, pid: -1 }); advance(i, ended); }
+      for (let i = 0; i < cfg.envs; i++) { envs.push(freshGame()); advance(i, ended); }
       send({ obsSize: obsSize(cfg.stufe), nActions: nActions(cfg.stufe), actionNames: ACTION_NAMES.slice(0, nActions(cfg.stufe)) });
       send({ requests: requests(), ended: [] });
     } else if (msg.cmd === 'step') {
@@ -160,6 +222,9 @@ rl.on('line', (line) => {
         advance(i, ended);
       });
       send({ requests: requests(), ended });
+    } else if (msg.cmd === 'pool') {
+      cfg.pool = msg.pool;
+      send({ ok: true });
     } else if (msg.cmd === 'close') {
       process.exit(0);
     } else send({ error: `unknown cmd ${msg.cmd}` });

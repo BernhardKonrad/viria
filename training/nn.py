@@ -85,7 +85,7 @@ class MLP:
         d = np.zeros_like(Q)
         d[idx, A] = np.clip(fehler, -huber, huber) / len(A)
         mit = AE >= 0
-        if gewicht > 0 and mit.any():
+        if np.any(np.asarray(gewicht) > 0) and mit.any():
             r = idx[mit]
             ae = AE[mit]
             plus = Q[r] + marge
@@ -93,8 +93,9 @@ class MLP:
             plus = np.where(M[r], plus, -np.inf)
             konkurrent = plus.argmax(axis=1)
             aktiv = konkurrent != ae
-            d[r[aktiv], konkurrent[aktiv]] += gewicht / len(A)
-            d[r[aktiv], ae[aktiv]] -= gewicht / len(A)
+            g = np.broadcast_to(np.asarray(gewicht, np.float32), (len(A),))[r[aktiv]]   # je Zeile eigenes Gewicht moeglich
+            d[r[aktiv], konkurrent[aktiv]] += g / len(A)
+            d[r[aktiv], ae[aktiv]] -= g / len(A)
         self.backward(d)
         return float(np.mean(fehler ** 2))
 
