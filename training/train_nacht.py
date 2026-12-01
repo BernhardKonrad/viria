@@ -77,10 +77,11 @@ def lade_checkpoint(pfad, online, target):
 
 
 def bewerte(online, prozesse, spiele, spieler, seed, stufe=1, gegner='regel', variante='original'):
-    """Ein Netz-Spieler (Sitz 0, gierig) gegen Regel-Bots oder ein gespeichertes Netz.
+    """Ein Netz-Spieler (Sitz ausgelost, gierig) gegen Regel-Bots oder ein gespeichertes Netz.
     Siegquote und mittlere Rundenzahl."""
     envs = max(1, min(32, spiele // prozesse))
-    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner=[0], stufe=stufe, gegner=gegner, variante=variante)
+    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner='zufall1', stufe=stufe, gegner=gegner, variante=variante,
+                          pool=[(gegner, 1)])   # Sitz wird ausgelost (erster Platz hat einen Vorteil)
     anfragen, _ = env.reset()
     siege, runden = 0, []
     while len(runden) < spiele:
@@ -89,7 +90,7 @@ def bewerte(online, prozesse, spiele, spieler, seed, stufe=1, gegner='regel', va
         anfragen, beendet = env.step(maskiere(online.forward(X), M).argmax(axis=1))
         for e in beendet:
             if len(runden) < spiele:
-                siege += e['winner'] == 0
+                siege += e['winner'] in e['lerner']
                 runden.append(e['rounds'])
     env.close()
     return siege / spiele, float(np.mean(runden))
@@ -136,6 +137,8 @@ def main():
     p.add_argument('--liga', default='regel:0.25,stufe1:0.25,generationen:0.5',
                    help='Gegnerpool fuer zufall1: Gewichte fuer Regel-Bot, Stufe-1-Netz und eingefrorene Generationen')
     p.add_argument('--generation-minuten', type=float, default=120, help='so oft wird eine neue Generation eingefroren')
+    p.add_argument('--spieler', default='2,3,4', help='Spielerzahlen fuer Training und Bewertung, z.B. "2" fuer den Ausbeuter-Test')
+    p.add_argument('--ohne-regel-bewertung', action='store_true', help='nur gegen das Vergleichsmodell messen (spart Zeit)')
     a = p.parse_args()
 
     ordner = os.path.join(HIER, 'ergebnisse', a.name)
@@ -144,7 +147,8 @@ def main():
     ckpt = os.path.join(ordner, 'checkpoint.npz')
     ende = datetime.now() + timedelta(hours=a.stunden)
 
-    env = MehrereProzesse(a.prozesse, a.envs, spieler=[2, 3, 4], seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
+    spielerzahlen = [int(x) for x in a.spieler.split(',')]
+    env = MehrereProzesse(a.prozesse, a.envs, spieler=spielerzahlen, seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
                           lehrer=a.lehrer_spiele > 0 or bool(a.lehrer_modell), lehrer_modell=a.lehrer_modell, lerner=a.lerner)
     anfragen, _ = env.reset()
     obs_dim, n_akt = env.obs_dim, env.n_aktionen
@@ -247,19 +251,21 @@ def main():
         nonlocal t_bewertung
         stand['sekunden'] = sek0 + time.time() - t_start
         ergebnis = {}
-        for n in (2, 3, 4):
+        for n in ([] if a.ohne_regel_bewertung else spielerzahlen):
             q, r = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=4242 + n, stufe=a.stufe, variante=a.variante)
             ergebnis[f'sieg_{n}sp'] = round(q, 3)
             ergebnis[f'runden_{n}sp'] = round(r, 1)
-        guete = sum(ergebnis[f'sieg_{n}sp'] - 1 / n for n in (2, 3, 4)) / 3
+        regel_n = [] if a.ohne_regel_bewertung else spielerzahlen
+        guete = sum(ergebnis[f'sieg_{n}sp'] - 1 / n for n in regel_n) / len(regel_n) if regel_n else 0.0
         guete_regel = guete
         if a.vergleichs_modell:
             # zusaetzlich gegen das gespeicherte Netz (z.B. Stufe 1) – die ehrlichere Messlatte
-            for n in (2, 3):
+            modell_n = [n for n in spielerzahlen if n in (2, 3)] or spielerzahlen[:1]
+            for n in modell_n:
                 q, _ = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=5252 + n, stufe=a.stufe,
                                gegner=a.vergleichs_modell, variante=a.variante)
                 ergebnis[f'vs_modell_{n}sp'] = round(q, 3)
-            guete_modell = sum(ergebnis[f'vs_modell_{n}sp'] - 1 / n for n in (2, 3)) / 2
+            guete_modell = sum(ergebnis[f'vs_modell_{n}sp'] - 1 / n for n in modell_n) / len(modell_n)
             # bestes Modell = das, was das Stufe-1-Netz am deutlichsten schlaegt (Regel-Bot nur als Gleichstandsbrecher)
             guete = guete_modell + 0.01 * guete_regel
         zeile = dict(spiele=stand['spiele'], stunden=round(stand['sekunden'] / 3600, 2), gradschritte=stand['gradschritte'],

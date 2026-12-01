@@ -2,7 +2,7 @@
 
     python training/bewerte_modell.py <modell.json> [--variante minimal] [--spiele 300] [--gegner regel|<modell.json>]
 
-Ausgabe: Siegquote eines Netz-Spielers (Sitz 0, gierig) bei 2, 3 und 4 Spielern, mit Vergleich zum Zufall
+Ausgabe: Siegquote eines Netz-Spielers (Sitz ausgelost, gierig) bei 2, 3 und 4 Spielern, mit Vergleich zum Zufall
 und einem 95-%-Intervall (Normalnaeherung).
 """
 import argparse
@@ -28,7 +28,8 @@ def main():
     print(f'{a.modell}  (Stufe {stufe})  Variante {a.variante}  gegen {a.gegner}')
     for n in (2, 3, 4):
         env = MehrereProzesse(a.prozesse, max(1, min(32, a.spiele // a.prozesse)), spieler=n, seed=777 + n,
-                              lerner=[0], stufe=stufe, gegner=a.gegner, variante=a.variante)
+                              lerner='zufall1', stufe=stufe, gegner=a.gegner, variante=a.variante,
+                              pool=[(a.gegner, 1)])   # Sitz ausgelost: der erste Platz hat einen Vorteil
         anfragen, _ = env.reset()
         siege, runden = 0, []
         while len(runden) < a.spiele:
@@ -37,7 +38,7 @@ def main():
             anfragen, beendet = env.step(maskiere(netz.forward(X), M).argmax(axis=1))
             for e in beendet:
                 if len(runden) < a.spiele:
-                    siege += e['winner'] == 0
+                    siege += e['winner'] in e['lerner']
                     runden.append(e['rounds'])
         env.close()
         q = siege / a.spiele
