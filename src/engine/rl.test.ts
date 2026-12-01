@@ -58,6 +58,22 @@ describe('rl stage 2', () => {
   });
 });
 
+describe('game records', () => {
+  it('a recorded game replays to exactly the same final state', async () => {
+    const { neueAufzeichnung, nachspielen } = await import('./replay');
+    const start = { seed: 4242, variante: 'original' as const, targetVP: 8,
+      players: Array.from({ length: 3 }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) };
+    const rec = neueAufzeichnung(start, 'regel');
+    let s = newGame(start);
+    for (let k = 0; k < 6000 && s.step.t !== 'gameOver'; k++) {
+      const m = nextNeuralBotMove(s, null)!;
+      rec.zuege.push({ pid: m.pid, action: m.action });
+      s = applyAction(s, m.pid, m.action);
+    }
+    expect(JSON.stringify(nachspielen(JSON.parse(JSON.stringify(rec))))).toBe(JSON.stringify(s));
+  });
+});
+
 describe('shipped models (public/models)', () => {
   it('every shipped model plays complete games in the app code path', async () => {
     const fs = await import('node:fs');

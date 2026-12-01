@@ -1,20 +1,40 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyAction, hasPlayableCard, newGame, PHASE_LABEL, RuleError, victoryPoints, waitingOn, mutTotal, liveSupers } from './engine/engine';
-import { nextNeuralBotMove, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
+import { nextNeuralBotMove, neuralTop, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
+import { neueAufzeichnung, type Aufzeichnung } from './engine/replay';
 import { varianteOf } from './engine/engine';
-import { VARIANTEN, type Variante } from './engine/types';
+import { type Variante } from './engine/types';
 import { CARD_DEFS } from './engine/cards';
 import type { Action, Card, CardKind, GameState, LogEntry } from './engine/types';
 import { Board, HINTS, type FieldKey } from './ui/Board';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
-import { BOT_NAMES, DEFAULT_PREFS, Dedication, PALETTE, Photos, Setup, StartScreen, VARIANTEN_INFO, type Prefs } from './ui/Screens';
+import { BOT_NAMES, DEFAULT_PREFS, Dedication, PALETTE, Photos, Setup, StartScreen, VARIANTEN_INFO, type GegnerOption, type Prefs } from './ui/Screens';
 import { setSoundEnabled, sfx } from './ui/sound';
 
 const GAME_KEY = 'viria.game.v1';
 const PREFS_KEY = 'viria.prefs.v1';
 const SEEN_KEY = 'viria.dedicationSeen';
+const AUFZ_KEY = 'viria.aufzeichnung.v1';   // record of the current game (test helper)
+const NOTIZ_KEY = 'viria.notizen.v1';       // notes with game state (test helper)
+const GEGNER_KEY = 'viria.gegner.v1';       // which bot plays the current game
+
+interface Notiz {
+  zeit: string; text: string; runde: number; variante: Variante; gegner: string; zugNr: number;
+  spielstand: GameState; aufzeichnung: Aufzeichnung | null;
+}
+
+/** Offer data as a file download (works on phones too). */
+function herunterladen(name: string, daten: unknown) {
+  const blob = new Blob([JSON.stringify(daten, null, 1)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+const stempel = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 const load = <T,>(k: string): T | null => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) as T : null; } catch { return null; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 const DELAY = { slow: 1500, normal: 900, fast: 380 };
@@ -35,25 +55,70 @@ export default function App() {
   const [ticker, setTicker] = useState<LogEntry | null>(null);
   const [error, setError] = useState('');
   const lastN = useRef<number>(game?.log.at(-1)?.n ?? 0);
-  // one trained network per rule variant (public/models/<variante>.json), if available
+  // trained networks per rule variant, listed in public/models/index.json
   type Modell = MLPWeights & { meta?: Record<string, unknown> };
-  const [models, setModels] = useState<Partial<Record<Variante, Modell>>>({});
+  type IndexEintrag = { datei: string; name: string };
+  const [modellIndex, setModellIndex] = useState<Partial<Record<Variante, IndexEintrag[]>>>({});
+  const [models, setModels] = useState<Record<string, Modell>>({});
   useEffect(() => {
-    for (const v of VARIANTEN) {
-      fetch(`models/${v}.json`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((m) => {
-          const passt = m && ((m.obsSize === OBS_SIZE_1 && m.actions === N_ACTIONS_1) || (m.obsSize === OBS_SIZE_2 && m.actions === N_ACTIONS_2));
-          if (passt) setModels((alt) => ({ ...alt, [v]: m }));
-        })
-        .catch(() => {});
-    }
+    fetch('models/index.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((ix: Partial<Record<Variante, IndexEintrag[]>> | null) => {
+        if (!ix) return;
+        setModellIndex(ix);
+        for (const datei of new Set(Object.values(ix).flat().map((e) => e!.datei))) {
+          fetch(`models/${datei}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((m) => {
+              const passt = m && ((m.obsSize === OBS_SIZE_1 && m.actions === N_ACTIONS_1) || (m.obsSize === OBS_SIZE_2 && m.actions === N_ACTIONS_2));
+              if (passt) setModels((alt) => ({ ...alt, [datei]: m }));
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
   }, []);
-  const neuralInfo = (v: Variante) => {
-    const m = models[v];
-    return m ? `stage ${m.actions === N_ACTIONS_1 ? 1 : 2}, ${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : null;
+  const gegnerOptionen = (v: Variante): GegnerOption[] => [
+    { id: 'regel', label: 'Classic', info: 'hand-written rules', ok: true },
+    ...(modellIndex[v] ?? []).map((e) => {
+      const m = models[e.datei];
+      return { id: e.datei, label: e.name, info: m ? `${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : 'loading…', ok: !!m };
+    }),
+  ];
+  const [gegnerDatei, setGegnerDatei] = useState<string>(() => load<string>(GEGNER_KEY) ?? 'regel');
+  const brain = game && gegnerDatei !== 'regel' ? models[gegnerDatei] ?? null : null;
+
+  // ---- test helpers: game record, notes, bot thoughts
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const aufzRef = useRef<Aufzeichnung | null>(load<Aufzeichnung>(AUFZ_KEY));
+  const [notizen, setNotizen] = useState<Notiz[]>(() => load<Notiz[]>(NOTIZ_KEY) ?? []);
+  const [notizOffen, setNotizOffen] = useState(false);
+  const [notizText, setNotizText] = useState('');
+  const [notizListe, setNotizListe] = useState(false);
+  const [gedanke, setGedanke] = useState<{ pid: number; top: { label: string; q: number }[] } | null>(null);
+  /** Apply a move and append it to the game record. */
+  const ausfuehren = (g: GameState, pid: number, action: Action): GameState => {
+    const neu = applyAction(g, pid, action);
+    if (aufzRef.current) {
+      aufzRef.current.zuege.push({ pid, action });
+      save(AUFZ_KEY, aufzRef.current);
+    }
+    return neu;
   };
-  const brain = prefs.botLevel === 'neural' && game ? models[varianteOf(game)] ?? null : null;
+  const notizSpeichern = () => {
+    if (!game || !notizText.trim()) { setNotizOffen(false); return; }
+    const n: Notiz = {
+      zeit: new Date().toISOString(), text: notizText.trim(), runde: game.round, variante: varianteOf(game), gegner: gegnerDatei,
+      zugNr: aufzRef.current?.zuege.length ?? 0, spielstand: game, aufzeichnung: aufzRef.current ? structuredClone(aufzRef.current) : null,
+    };
+    const alle = [...notizen, n];
+    setNotizen(alle);
+    save(NOTIZ_KEY, alle);
+    setNotizText('');
+    setNotizOffen(false);
+    setTicker({ n: -1, text: `Note saved (${alle.length} in total)` });
+  };
 
   const me = useMemo(() => game?.players.findIndex((p) => !p.isBot) ?? 0, [game]);
   useEffect(() => setSoundEnabled(prefs.sound), [prefs.sound]);
@@ -85,24 +150,27 @@ export default function App() {
       // auto-pass the card window when the human has no playable card
       const st = game.step;
       if (st.t === 'cardWindow' && game.director !== me && !st.humanReady.includes(me) && !hasPlayableCard(game, me)) {
-        const t = setTimeout(() => setGame((g) => (g === game ? applyAction(game, me, { type: 'pass' }) : g)), 250);
+        const t = setTimeout(() => { if (gameRef.current === game) setGame(ausfuehren(game, me, { type: 'pass' })); }, 250);
         return () => clearTimeout(t);
       }
       return;
     }
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
     const t = setTimeout(() => {
-      setGame((g) => {
-        if (g !== game) return g;
-        try { return applyAction(game, m.pid, m.action); } catch (e) { console.error('bot move failed', e, m); return g; }
-      });
+      if (gameRef.current !== game) return;
+      // (a stage-1 net leaves card plays to the rule bot – then there is nothing of its own to show)
+      if (prefs.gedanken && brain && !(brain.actions === N_ACTIONS_1 && m.action.type === 'playCard')) {
+        const top = neuralTop(brain, game, m.pid);
+        if (top.length) setGedanke({ pid: m.pid, top });
+      }
+      try { setGame(ausfuehren(game, m.pid, m.action)); } catch (e) { console.error('bot move failed', e, m); }
     }, wait);
     return () => clearTimeout(t);
-  }, [game, screen, prefs.speed, me, dice, brain]);
+  }, [game, screen, prefs.speed, me, dice, brain, prefs.gedanken]);
 
   const act = (a: Action) => {
     if (!game) return;
-    try { setGame(applyAction(game, me, a)); setError(''); sfx.click(); }
+    try { setGame(ausfuehren(game, me, a)); setError(''); sfx.click(); }
     catch (e) { if (e instanceof RuleError) setError(e.message); else throw e; }
   };
 
@@ -113,7 +181,14 @@ export default function App() {
       { name: p.name, color: p.color, isBot: false },
       ...Array.from({ length: p.bots }, (_, i) => ({ name: BOT_NAMES[i], color: botColors[i], isBot: true })),
     ];
-    const g = newGame({ players, targetVP: p.targetVP, variante: p.variante });
+    const start = { players, targetVP: p.targetVP, variante: p.variante, seed: Math.floor(Math.random() * 2 ** 31) };
+    const g = newGame(start);
+    const gegner = p.gegner?.[p.variante] ?? 'regel';
+    setGegnerDatei(gegner);
+    save(GEGNER_KEY, gegner);
+    aufzRef.current = neueAufzeichnung(start, gegner);
+    save(AUFZ_KEY, aufzRef.current);
+    setGedanke(null);
     lastN.current = g.log.at(-1)?.n ?? 0;
     setGame(g);
     setScreen('game');
@@ -121,7 +196,7 @@ export default function App() {
 
   // ---------------- screens
   if (screen === 'dedication') return <><Dedication onClose={() => { save(SEEN_KEY, true); setScreen('start'); }} /><Rotate /></>;
-  if (screen === 'setup') return <><Setup prefs={prefs} neuralInfoFor={neuralInfo} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
+  if (screen === 'setup') return <><Setup prefs={prefs} gegnerOptionen={gegnerOptionen} onStart={startGame} onBack={() => setScreen('start')} /><Rotate /></>;
   if (screen === 'start' || !game) {
     return (
       <>
@@ -132,8 +207,19 @@ export default function App() {
           onDedication={() => setScreen('dedication')}
           onPhotos={() => setPhotos(true)}
           onRules={() => setRules(true)}
+          onNotizen={() => setNotizListe(true)}
+          anzahlNotizen={notizen.length}
         />
         {photos && <Photos onClose={() => setPhotos(false)} />}
+        {notizListe && (
+          <NotizListe
+            notizen={notizen}
+            onClose={() => setNotizListe(false)}
+            onExport={() => herunterladen(`viria-notizen-${stempel()}.json`, notizen)}
+            onAufzeichnung={aufzRef.current ? () => herunterladen(`viria-partie-${stempel()}.json`, aufzRef.current) : null}
+            onLoeschen={() => { setNotizen([]); save(NOTIZ_KEY, []); }}
+          />
+        )}
         {rules && <RulesModal onClose={() => setRules(false)} />}
         <Rotate />
       </>
@@ -153,6 +239,9 @@ export default function App() {
       <div className="topbar">
         <span className="title">Viria</span>
         <span className="info">{VARIANTEN_INFO[varianteOf(s)].titel} · Round {s.round} · 🎬 {s.players[s.director].name}{phaseInfo ? ` · ${phaseInfo}` : ''} · first to {s.settings.targetVP} VP</span>
+        <button className="iconbtn" title="Write a note (saved with this game situation)" onClick={() => setNotizOffen(true)}>📝</button>
+        <button className="iconbtn" title="Show what the bot thinks" style={{ opacity: prefs.gedanken ? 1 : 0.45 }}
+          onClick={() => { setPrefs({ ...prefs, gedanken: !prefs.gedanken }); setGedanke(null); }}>🧠</button>
         <button className="iconbtn" title="Game log" onClick={() => setShowLog(true)}>📜</button>
         <button className="iconbtn" title="Sound" onClick={() => setPrefs({ ...prefs, sound: !prefs.sound })}>{prefs.sound ? '🔊' : '🔇'}</button>
         <button className="iconbtn" title="Fullscreen" onClick={() => { void document.documentElement.requestFullscreen?.().catch(() => {}); }}>⛶</button>
@@ -162,6 +251,23 @@ export default function App() {
         <div style={{ position: 'relative', minHeight: 0, display: 'grid' }}>
           <Board s={s} onHint={setHint} />
           {ticker && !dice && <div className="ticker" key={ticker.n}>{ticker.text}</div>}
+          {prefs.gedanken && (
+            <div className="gedanke">
+              {!brain && <span>🧠 Bot thoughts need a neural opponent.</span>}
+              {brain && !gedanke && <span>🧠 Waiting for the next bot decision…</span>}
+              {brain && gedanke && (
+                <>
+                  <b style={{ color: s.players[gedanke.pid].color }}>{s.players[gedanke.pid].name}</b> considered:
+                  <ol>
+                    {gedanke.top.map((t, i) => (
+                      <li key={i} className={i === 0 ? 'gewaehlt' : ''}>{t.label} <span className="q">{t.q.toFixed(2)}</span></li>
+                    ))}
+                  </ol>
+                  {gedanke.top.length > 1 && Math.abs(gedanke.top[0].q - gedanke.top[1].q) < 0.02 && <small>close call</small>}
+                </>
+              )}
+            </div>
+          )}
         </div>
         <div className="side">
           <div className="section">
@@ -251,6 +357,8 @@ export default function App() {
           <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
             <button className="close" onClick={() => setShowLog(false)}>×</button>
             <h2>Game log</h2>
+            <button className="btn ghost" style={{ marginBottom: 6 }} disabled={!aufzRef.current}
+              onClick={() => herunterladen(`viria-partie-${stempel()}.json`, aufzRef.current)}>⬇ Download game record</button>
             <div className="log-list">
               {[...s.log].reverse().map((e) => (
                 <div key={e.n} className={e.kind ?? ''} style={e.player !== undefined ? { borderLeft: `3px solid ${s.players[e.player].color}`, paddingLeft: 6 } : undefined}>{e.text}</div>
@@ -270,12 +378,61 @@ export default function App() {
             </div>
             <div className="btn-row">
               <button className="btn" onClick={() => setScreen('start')}>Menu</button>
+              <button className="btn" disabled={!aufzRef.current} onClick={() => herunterladen(`viria-partie-${stempel()}.json`, aufzRef.current)}>⬇ Record</button>
               <button className="btn primary" onClick={() => setScreen('setup')}>Play again</button>
             </div>
           </div>
         </div>
       )}
+      {notizOffen && (
+        <div className="overlay" onClick={() => setNotizOffen(false)}>
+          <div className="modal" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+            <button className="close" onClick={() => setNotizOffen(false)}>×</button>
+            <h2>Note</h2>
+            <p style={{ fontSize: 12, color: 'var(--ink-soft)' }}>
+              Saved together with the exact game situation (round {s.round}, move {aufzRef.current?.zuege.length ?? 0}),
+              so it can be replayed and analysed later.
+            </p>
+            <textarea className="text-input" rows={4} autoFocus value={notizText} onChange={(e) => setNotizText(e.target.value)}
+              placeholder="e.g. “Clade B did not attack although it had 12 viruses” or “button hard to find”" />
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <button className="btn ghost" onClick={() => setNotizOffen(false)}>Cancel</button>
+              <button className="btn primary" onClick={notizSpeichern}>Save note</button>
+            </div>
+          </div>
+        </div>
+      )}
       <Rotate />
+    </div>
+  );
+}
+
+function NotizListe({ notizen, onClose, onExport, onAufzeichnung, onLoeschen }: {
+  notizen: Notiz[]; onClose: () => void; onExport: () => void; onAufzeichnung: (() => void) | null; onLoeschen: () => void;
+}) {
+  const [sicher, setSicher] = useState(false);
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" style={{ width: 560 }} onClick={(e) => e.stopPropagation()}>
+        <button className="close" onClick={onClose}>×</button>
+        <h2>Notes &amp; game records</h2>
+        <div className="btn-row" style={{ marginBottom: 8 }}>
+          <button className="btn primary" disabled={!notizen.length} onClick={onExport}>⬇ All notes ({notizen.length})</button>
+          <button className="btn" disabled={!onAufzeichnung} onClick={() => onAufzeichnung?.()}>⬇ Last game record</button>
+          {!sicher
+            ? <button className="btn ghost" disabled={!notizen.length} onClick={() => setSicher(true)}>Delete notes…</button>
+            : <button className="btn red" onClick={() => { onLoeschen(); setSicher(false); }}>Really delete all notes</button>}
+        </div>
+        <div className="log-list">
+          {notizen.length === 0 && <p>No notes yet. During a game, tap 📝 to write one.</p>}
+          {[...notizen].reverse().map((n, i) => (
+            <div key={i}>
+              <small style={{ color: 'var(--ink-soft)' }}>{n.zeit.slice(0, 16).replace('T', ' ')} · {VARIANTEN_INFO[n.variante].titel} · round {n.runde} · vs {n.gegner}</small><br />
+              {n.text}
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

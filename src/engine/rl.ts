@@ -468,3 +468,58 @@ export function nextNeuralBotMove(
   for (const pid of waitingOn(s)) if (s.players[pid].isBot) return { pid, action: neuralAction(w, s, pid) };
   return null;
 }
+
+// ---------------------------------------------------------------- explanations (test helper "what does the bot think?")
+const PHASE_NAME: Record<string, string> = {
+  attack: 'Attack', transition: 'Transition', production: 'Production', transmission: 'Transmission', superVirus: 'Super Virus',
+};
+
+/** Human-readable label of a catalogue action for player `pid` in state `s`. */
+export function aktionLabel(s: GameState, pid: PlayerId, idx: number): string {
+  const a = toAction(s, pid, idx);
+  if (!a) return ACTION_NAMES[idx] ?? `#${idx}`;
+  const name = (p: number | undefined) => (p === undefined ? '' : s.players[p]?.name ?? `P${p}`);
+  switch (a.type) {
+    case 'choosePhase': return `Phase: ${PHASE_NAME[a.phase]}`;
+    case 'attackDirect': return `Attack with ${a.size}`;
+    case 'loadDC': return `Load dendritic cell (${a.amount})`;
+    case 'moveDC': return 'Move dendritic cell';
+    case 'attackLymph': return 'Attack from lymph node';
+    case 'moveSuper': return 'Move super virus';
+    case 'endTurn': return 'End turn';
+    case 'transitionRoll': return 'Roll for transition';
+    case 'transitionReroll': return 'Roll again';
+    case 'transitionChoose': return `→ ${a.to}`;
+    case 'produce': return 'Produce';
+    case 'focusMutation': return 'Focus on mutation';
+    case 'buildSuper': return a.build ? 'Build super virus' : 'No super virus';
+    case 'bid': return `Bid ${a.amount}`;
+    case 'secondAuction': return a.yes ? 'Second auction' : 'No second auction';
+    case 'pass': return 'Pass (no card)';
+    case 'react': return a.cardId === null ? 'Let it happen' : 'Play Protection';
+    case 'useDirectorBonus': return a.use ? "Use Director's Bonus" : "Keep Director's Bonus";
+    case 'chooseTransitionNumber': return `Transition number ${a.n}`;
+    case 'placeMutation': {
+      const e = EXT[idx - N_ACTIONS_1];
+      return `Mutation: ${e && e.t === 'mutation' ? e.name : ''} (${a.alloc.attack}/${a.alloc.transition}/${a.alloc.production}/${a.alloc.transmission})`;
+    }
+    case 'playCard': {
+      const karte = s.players[pid].hand.find((c) => c.id === a.cardId);
+      const titel = karte ? CARD_DEFS[karte.kind].title : 'card';
+      const ziel = a.args.targetPlayer !== undefined ? ` → ${name(a.args.targetPlayer)}` : '';
+      const extra = a.args.attackSize ? ` (${a.args.attackSize})` : a.args.resistanceType ? ` (${a.args.resistanceType})` : '';
+      return `Play ${titel}${ziel}${extra}`;
+    }
+    default: return ACTION_NAMES[idx] ?? `#${idx}`;
+  }
+}
+
+/** The k best legal actions of the network with their values (only for decisions the network makes). */
+export function neuralTop(w: MLPWeights, s: GameState, pid: PlayerId, k = 3): { label: string; q: number }[] {
+  const stufe = stufeOf(w);
+  if (!isCoreDecision(s, pid, stufe)) return [];
+  const q = forward(w, observe(s, pid, stufe));
+  const mask = legalMask(s, pid, stufe);
+  return [...mask.keys()].filter((i) => mask[i]).sort((a, b) => q[b] - q[a]).slice(0, k)
+    .map((i) => ({ label: aktionLabel(s, pid, i), q: q[i] }));
+}

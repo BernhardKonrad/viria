@@ -11,7 +11,14 @@ export const BOT_NAMES = ['Clade B', 'Clade C', 'Clade D', 'Clade A'];
 export interface Prefs {
   name: string; color: string; bots: number; targetVP: number; sound: boolean; speed: 'slow' | 'normal' | 'fast';
   botLevel: 'classic' | 'neural'; variante: Variante;
+  /** chosen opponent per variant: 'regel' (rule bot) or a model file from models/index.json */
+  gegner?: Partial<Record<Variante, string>>;
+  /** test helper: show what the bot thinks */
+  gedanken?: boolean;
 }
+
+/** One selectable opponent for a variant. */
+export interface GegnerOption { id: string; label: string; info: string; ok: boolean }
 export const DEFAULT_PREFS: Prefs = {
   name: GIFT.playerName, color: GIFT.playerColor, bots: 2, targetVP: 8, sound: true, speed: 'normal',
   botLevel: 'classic', variante: 'original',
@@ -23,8 +30,9 @@ export const VARIANTEN_INFO: Record<Variante, { titel: string; text: string }> =
   original: { titel: 'Original', text: 'The full 2011 rules with all 48 cards.' },
 };
 
-export function StartScreen({ canContinue, onContinue, onNew, onDedication, onPhotos, onRules }: {
+export function StartScreen({ canContinue, onContinue, onNew, onDedication, onPhotos, onRules, onNotizen, anzahlNotizen }: {
   canContinue: boolean; onContinue: () => void; onNew: () => void; onDedication: () => void; onPhotos: () => void; onRules: () => void;
+  onNotizen: () => void; anzahlNotizen: number;
 }) {
   return (
     <div className="screen">
@@ -37,6 +45,7 @@ export function StartScreen({ canContinue, onContinue, onNew, onDedication, onPh
           <button className={`btn ${canContinue ? '' : 'primary'}`} onClick={onNew}>New game</button>
           <button className="btn" onClick={onRules}>How to play</button>
           <button className="btn" onClick={onPhotos}>Photos from 2011</button>
+          <button className="btn" onClick={onNotizen}>Notes &amp; game records{anzahlNotizen ? ` (${anzahlNotizen})` : ''}</button>
           <button className="btn ghost" onClick={onDedication}>♥ {GIFT.dedicationTitle}</button>
         </div>
       </div>
@@ -75,12 +84,15 @@ export function Photos({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Setup({ prefs, onStart, onBack, neuralInfoFor }: {
-  prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void; neuralInfoFor: (v: Variante) => string | null;
+export function Setup({ prefs, onStart, onBack, gegnerOptionen }: {
+  prefs: Prefs; onStart: (p: Prefs) => void; onBack: () => void; gegnerOptionen: (v: Variante) => GegnerOption[];
 }) {
   const [p, setP] = useState<Prefs>({ ...prefs, variante: prefs.variante ?? 'original' });
-  const neuralInfo = neuralInfoFor(p.variante);
-  const brainOk = p.botLevel === 'classic' || !!neuralInfo;
+  const optionen = gegnerOptionen(p.variante);
+  const gewaehlt = p.gegner?.[p.variante];
+  // default: the first trained network of this variant, otherwise the rule bot
+  const aktiv = optionen.find((o) => o.id === gewaehlt && o.ok)?.id ?? optionen.find((o) => o.ok && o.id !== 'regel')?.id ?? 'regel';
+  const waehle = (id: string) => setP({ ...p, gegner: { ...(p.gegner ?? {}), [p.variante]: id } });
   return (
     <div className="screen" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
       <div style={{ width: 'min(520px, 100%)' }}>
@@ -105,12 +117,13 @@ export function Setup({ prefs, onStart, onBack, neuralInfoFor }: {
         <div className="seg">
           {[1, 2, 3].map((n) => <button key={n} className={`btn ${p.bots === n ? 'on' : ''}`} onClick={() => setP({ ...p, bots: n })}>{n}</button>)}
         </div>
-        <label className="field-label">Opponent brain</label>
+        <label className="field-label">Opponent</label>
         <div className="seg">
-          <button className={`btn ${p.botLevel === 'classic' ? 'on' : ''}`} onClick={() => setP({ ...p, botLevel: 'classic' })}>Classic<small>hand-written rules</small></button>
-          <button className={`btn ${p.botLevel === 'neural' ? 'on' : ''}`} disabled={!neuralInfo} onClick={() => setP({ ...p, botLevel: 'neural' })}>
-            Neural<small>{neuralInfo ?? 'not trained for this variant yet'}</small>
-          </button>
+          {optionen.map((o) => (
+            <button key={o.id} className={`btn ${aktiv === o.id ? 'on' : ''}`} disabled={!o.ok} onClick={() => waehle(o.id)}>
+              {o.label}<small>{o.info}</small>
+            </button>
+          ))}
         </div>
         <label className="field-label">Victory points to win</label>
         <div className="seg">
@@ -122,7 +135,7 @@ export function Setup({ prefs, onStart, onBack, neuralInfoFor }: {
         </div>
         <div className="btn-row" style={{ marginTop: 14 }}>
           <button className="btn ghost" onClick={onBack}>Back</button>
-          <button className="btn primary" onClick={() => onStart({ ...p, name: p.name.trim() || 'You', botLevel: brainOk ? p.botLevel : 'classic' })}>Start infection</button>
+          <button className="btn primary" onClick={() => onStart({ ...p, name: p.name.trim() || 'You', gegner: { ...(p.gegner ?? {}), [p.variante]: aktiv } })}>Start infection</button>
         </div>
       </div>
     </div>

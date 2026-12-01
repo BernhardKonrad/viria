@@ -1,0 +1,8 @@
+{
+  "minimal": [{ "datei": "minimal.json", "name": "Neural · stage 1" }],
+  "basis2011": [{ "datei": "basis2011.json", "name": "Neural · stage 1" }],
+  "original": [
+    { "datei": "original.json", "name": "Neural · stage 2 (league)" },
+    { "datei": "original-stufe1.json", "name": "Neural · stage 1" }
+  ]
+}
