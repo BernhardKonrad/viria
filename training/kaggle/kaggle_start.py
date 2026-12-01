@@ -56,6 +56,7 @@ def main():
     p.add_argument('--stunden', type=float, default=11.0, help='Kaggle erlaubt 12 h; Rest ist Puffer')
     p.add_argument('--name', default='kaggle')
     p.add_argument('--prozesse', type=int, default=max(1, (os.cpu_count() or 4) - 1))
+    p.add_argument('--skript', default='train_nacht.py', help='train_nacht.py oder zyklus.py')
     a, weitere = p.parse_known_args()       # alles Unbekannte geht an train_nacht.py
     a.weitere = weitere
 
@@ -90,7 +91,7 @@ def main():
             print('Kein Checkpoint gefunden – neuer Lauf')
 
     print(f'Starte Training: {a.stunden} h, {a.prozesse} Prozesse, Ergebnisse in {ergebnisse}', flush=True)
-    befehl = [sys.executable, '-u', 'train_nacht.py', '--stunden', str(a.stunden), '--prozesse', str(a.prozesse),
+    befehl = [sys.executable, '-u', a.skript, '--stunden', str(a.stunden), '--prozesse', str(a.prozesse),
               '--name', a.name, '--ohne-app-export', *a.weitere]
     r = subprocess.run(befehl, cwd=arbeit)
     if os.path.realpath(quelle) != os.path.realpath(ergebnisse):

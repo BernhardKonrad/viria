@@ -163,11 +163,21 @@ def holen(a):
     with tempfile.TemporaryDirectory() as tmp:
         kaggle('kernels', 'output', f'{benutzer()}/{namen(a.name)[1]}', '-p', tmp, '--force')
         n = 0
-        for wurzel, _, dateien in os.walk(tmp):
-            for d in dateien:
-                if d in ('bestes.json', 'verlauf.csv', 'log.txt', 'checkpoint.npz'):
-                    shutil.copyfile(os.path.join(wurzel, d), os.path.join(ziel, d))
+        lauf = [w for w, _, _ in os.walk(tmp) if w.replace(os.sep, '/').endswith('/ergebnisse/' + a.name)]
+        if lauf:
+            # ganzer Ergebnisordner mit Unterordnern (Zyklus-Laeufe: champions/, aNN/, hNN/ ...)
+            for wurzel, _, dateien in os.walk(lauf[0]):
+                ziel_w = os.path.join(ziel, os.path.relpath(wurzel, lauf[0]))
+                os.makedirs(ziel_w, exist_ok=True)
+                for d in dateien:
+                    shutil.copyfile(os.path.join(wurzel, d), os.path.join(ziel_w, d))
                     n += 1
+        else:
+            for wurzel, _, dateien in os.walk(tmp):
+                for d in dateien:
+                    if d in ('bestes.json', 'verlauf.csv', 'log.txt', 'checkpoint.npz'):
+                        shutil.copyfile(os.path.join(wurzel, d), os.path.join(ziel, d))
+                        n += 1
     print(f'{n} Dateien nach {ziel}')
     log = os.path.join(ziel, 'log.txt')
     if os.path.exists(log):
@@ -194,7 +204,7 @@ if __name__ == '__main__':
     lg.add_argument('--name', default='kaggle')
     lg.add_argument('--sekunden', type=int, default=50)
     lg.add_argument('--zeilen', type=int, default=30)
-    lg.add_argument('--filter', default=r'spiele=|Liga:|Startpunkt|Fehler|Error|Traceback|OOM|Zeit abgelaufen|Fertig')
+    lg.add_argument('--filter', default=r'spiele=|Liga:|Startpunkt|Zyklus|Phase |Fehler|Error|Traceback|OOM|Zeit abgelaufen|Fertig')
     h = sp.add_parser('holen')
     h.add_argument('--name', default='kaggle', help='lokaler Ergebnisordner unter training/ergebnisse/')
     a, weitere = p.parse_known_args()

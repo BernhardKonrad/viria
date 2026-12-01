@@ -1,0 +1,212 @@
+"""Liga-Zyklus fuer lange Laeufe: Ausbeuter und Hauptnetz im Wechsel, mit Fortschrittspruefung.
+
+    python -E training/zyklus.py --name zyklus1 --start-modell public/models/original.json --stunden 11
+           [--ausbeuter training/modelle_archiv/ausbeuter1.json ...] [--haupt-minuten 120] [--ausbeuter-minuten 45]
+
+Ein Zyklus (Phasen sind normale train_nacht.py-Laeufe in Unterordnern von ergebnisse/<name>/):
+  A  Ausbeuter: eine Kopie des Champions lernt NUR gegen den Champion (zu zweit).
+     Seine Siegquote gegen den Champion = Ausnutzbarkeit (50 % = nicht ausnutzbar). Er kommt in die Liga.
+  B  Hauptphase: der Champion trainiert gegen die Liga (Regel-Bot, Champion, eigene Generationen,
+     fruehere Champions, alle Ausbeuter – der neueste am staerksten).
+  C  Pruefung mit frischen Partien: Kandidat gegen Champion zu zweit und zu dritt.
+     Uebernommen wird nur, wenn er signifikant besser ist (kombiniertes z > --z-schwelle, einseitig).
+     Sonst: zurueck zum Champion, Lernrate halbieren. Nach --geduld Fehlschlaegen in Folge endet der Lauf
+     regulaer (spart Rechenzeit; Kaggle speichert dann trotzdem alles).
+
+Ausgaben in ergebnisse/<name>/: bestes.json (= aktueller Champion), champions/champ_NN.json (alle Champions,
+z.B. als Spielstaerken fuer die App), zyklus.csv (eine Zeile je Zyklus), log.txt, Unterordner aNN/ und hNN/.
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+from bewerte_modell import miss
+from nn import MLP
+from train_nacht import Protokoll, wach_bleiben
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--name', required=True)
+    p.add_argument('--start-modell', required=True, help='erster Champion')
+    p.add_argument('--vergleichs-modell', help='(wird ignoriert: Messlatte ist immer der aktuelle Champion)')
+    p.add_argument('--ausbeuter', nargs='*', default=[], help='bereits vorhandene Ausbeuter fuer die Liga')
+    p.add_argument('--stunden', type=float, default=11.0)
+    p.add_argument('--haupt-minuten', type=float, default=120)
+    p.add_argument('--ausbeuter-minuten', type=float, default=45)
+    p.add_argument('--lr', type=float, default=1e-4, help='Lernrate der Hauptphase (wird bei Fehlschlag halbiert)')
+    p.add_argument('--lr-min', type=float, default=1.5e-5)
+    p.add_argument('--lr-ausbeuter', type=float, default=3e-5)
+    p.add_argument('--pruef-spiele', type=int, default=400, help='Partien je Pruefung (Kandidat gegen Champion)')
+    p.add_argument('--z-schwelle', type=float, default=1.64, help='1.64 = einseitig 95 %%')
+    p.add_argument('--geduld', type=int, default=2, help='so viele Fehlschlaege in Folge beenden den Lauf')
+    p.add_argument('--spieler', default='2,3,4')
+    p.add_argument('--stufe', type=int, default=2)
+    p.add_argument('--variante', default='original')
+    p.add_argument('--prozesse', type=int, default=4)
+    p.add_argument('--envs', type=int, default=32)
+    p.add_argument('--reserve-minuten', type=float, default=15)
+    p.add_argument('--ohne-app-export', action='store_true', help='(ohne Wirkung, fuer kaggle_start.py)')
+    a = p.parse_args()
+
+    ordner = os.path.join(HIER, 'ergebnisse', a.name)
+    champ_ordner = os.path.join(ordner, 'champions')
+    os.makedirs(champ_ordner, exist_ok=True)
+    log = Protokoll(os.path.join(ordner, 'log.txt'))
+    ende = datetime.now() + timedelta(hours=a.stunden)
+    reserve = timedelta(minutes=a.reserve_minuten)   # Pruefung + Puffer am Ende
+    min_haupt = min(30, a.haupt_minuten)
+
+    champion = os.path.join(champ_ordner, 'champ_00.json')
+    shutil.copyfile(a.start_modell, champion)
+    ausbeuter = [os.path.abspath(x) for x in a.ausbeuter]
+    for x in ausbeuter:
+        if not os.path.exists(x):
+            sys.exit(f'Ausbeuter nicht gefunden: {x}')
+    lr, fehlschlaege, n_champ = a.lr, 0, 0
+    csv_pfad = os.path.join(ordner, 'zyklus.csv')
+    log(f'Zyklus-Lauf {a.name}: Start {a.start_modell}, {len(ausbeuter)} Ausbeuter, Ende spaetestens {ende:%H:%M}')
+
+    def phase(unter, minuten, extra):
+        """Ein train_nacht.py-Lauf als Unterordner; liefert den Pfad zu bestes.json oder None."""
+        name = f'{a.name}/{unter}'
+        befehl = [sys.executable, '-u', os.path.join(HIER, 'train_nacht.py'), '--name', name,
+                  '--stunden', f'{minuten / 60:.3f}', '--stufe', str(a.stufe), '--variante', a.variante,
+                  '--prozesse', str(a.prozesse), '--envs', str(a.envs), '--neu',
+                  '--lerner', 'zufall1', '--eps-start', '0.05', '--eps-spiele', '1', '--ohne-regel-bewertung', *extra]
+        log(f'Phase {unter}: {minuten:.0f} min  ' + ' '.join(extra))
+        r = subprocess.run(befehl, cwd=HIER)
+        ziel = os.path.join(ordner, unter, 'bestes.json')
+        if r.returncode != 0:
+            log(f'Phase {unter}: Fehler (Rueckgabe {r.returncode})')
+        return ziel if os.path.exists(ziel) else None
+
+    def messe(netz_pfad, gegner, n, seed):
+        q, pm, _ = miss(MLP.aus_json(netz_pfad), n, a.pruef_spiele, gegner, a.variante, a.prozesse, seed=seed)
+        return q, pm
+
+    def champion_veroeffentlichen():
+        with open(champion, encoding='utf-8') as f:
+            d = json.load(f)
+        d.setdefault('meta', {}).update(variante=a.variante, stufe=a.stufe, lauf=a.name, champion=n_champ,
+                                         algorithmus='Double-DQN, Liga-Zyklus mit Ausbeutern',
+                                         erstellt=f'{datetime.now():%Y-%m-%d %H:%M}')
+        with open(os.path.join(ordner, 'bestes.json'), 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+
+    champion_veroeffentlichen()
+    wach_bleiben(True)
+    z = 0
+    try:
+        while True:
+            z += 1
+            rest = ende - datetime.now() - reserve
+            if rest < timedelta(minutes=a.ausbeuter_minuten + min_haupt):
+                log('Zu wenig Zeit fuer einen weiteren Zyklus')
+                break
+            zeile = dict(zyklus=z, start=f'{datetime.now():%H:%M}', champion=n_champ, lr=lr)
+
+            # ---- A: Ausbeuter gegen den Champion
+            a_pfad = phase(f'a{z:02d}', a.ausbeuter_minuten,
+                           ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', '2',
+                            '--liga', 'regel:0,stufe1:1,generationen:0', '--lr', str(a.lr_ausbeuter),
+                            '--bewerte-minuten', str(max(1, a.ausbeuter_minuten / 3)), '--bewertungs-spiele', '200',
+                            '--generation-minuten', '9999'])
+            if a_pfad:
+                q, pm = messe(a_pfad, champion, 2, seed=9000 + 10 * z)
+                zeile.update(ausnutzbarkeit=round(q, 3), ausnutzbarkeit_pm=round(pm, 3))
+                log(f'Zyklus {z}: Ausbeuter a{z:02d} gegen Champion {n_champ}: {100 * q:.1f} % +/-{100 * pm:.0f} '
+                    f'(50 % = nicht ausnutzbar)')
+                kopie = os.path.join(ordner, f'ausbeuter_{z:02d}.json')
+                shutil.copyfile(a_pfad, kopie)
+                if q - pm > 0.5:
+                    ausbeuter.append(kopie)
+                else:
+                    log(f'Zyklus {z}: Ausbeuter nicht signifikant erfolgreich -> nicht in die Liga')
+
+            # ---- B: Hauptphase gegen die Liga
+            rest = ende - datetime.now() - reserve
+            minuten = min(a.haupt_minuten, rest.total_seconds() / 60)
+            if minuten < min_haupt:
+                log('Zu wenig Zeit fuer eine Hauptphase')
+                break
+            liga = {'regel': 0.1, 'stufe1': 0.2, 'generationen': 0.2}
+            frueher = [os.path.join(champ_ordner, f'champ_{i:02d}.json') for i in range(max(0, n_champ - 3), n_champ)]
+            for x in frueher:
+                liga[x] = 0.1 / len(frueher)
+            if ausbeuter:
+                anteil = 0.4 if frueher else 0.5
+                if len(ausbeuter) == 1:
+                    liga[ausbeuter[0]] = anteil
+                else:
+                    liga[ausbeuter[-1]] = anteil / 2
+                    for x in ausbeuter[:-1][-4:]:
+                        liga[x] = anteil / 2 / len(ausbeuter[:-1][-4:])
+            else:
+                liga['generationen'] += 0.4 if frueher else 0.5
+            if not frueher:
+                liga['stufe1'] += 0.1 if ausbeuter else 0.0
+            liga_text = ','.join(f'{k}:{v:.4f}' for k, v in liga.items())
+            h_pfad = phase(f'h{z:02d}', minuten,
+                           ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', a.spieler,
+                            '--liga', liga_text, '--lr', str(lr), '--generation-minuten', str(max(1, minuten / 4)),
+                            '--bewerte-minuten', str(max(1, minuten / 3)), '--bewertungs-spiele', '200'])
+
+            # ---- C: Pruefung mit frischen Partien
+            if not h_pfad:
+                fehlschlaege += 1
+                zeile.update(entscheidung='Fehler')
+            else:
+                ergebnisse = {}
+                for n in (2, 3):
+                    q, pm = messe(h_pfad, champion, n, seed=7000 + 10 * z)
+                    ergebnisse[n] = q
+                    zeile[f'vs_champion_{n}sp'] = round(q, 3)
+                zs = [(ergebnisse[n] - 1 / n) / math.sqrt((1 / n) * (1 - 1 / n) / a.pruef_spiele) for n in (2, 3)]
+                zwert = sum(zs) / math.sqrt(len(zs))
+                zeile['z'] = round(zwert, 2)
+                if ausbeuter:
+                    q, _ = messe(ausbeuter[-1], h_pfad, 2, seed=8000 + 10 * z)
+                    zeile['neuester_ausbeuter_vs_kandidat'] = round(q, 3)
+                if zwert > a.z_schwelle:
+                    n_champ += 1
+                    champion = os.path.join(champ_ordner, f'champ_{n_champ:02d}.json')
+                    shutil.copyfile(h_pfad, champion)
+                    champion_veroeffentlichen()
+                    fehlschlaege = 0
+                    zeile['entscheidung'] = f'neuer Champion {n_champ}'
+                else:
+                    fehlschlaege += 1
+                    lr = max(a.lr_min, lr / 2)
+                    zeile['entscheidung'] = 'verworfen'
+                log(f'Zyklus {z}: Pruefung Kandidat h{z:02d} gegen Champion: 2 Sp {100 * ergebnisse[2]:.1f} %, '
+                    f'3 Sp {100 * ergebnisse[3]:.1f} %, z={zwert:.2f} -> {zeile["entscheidung"]}')
+
+            neu = not os.path.exists(csv_pfad)
+            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', 'vs_champion_2sp',
+                      'vs_champion_3sp', 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
+            with open(csv_pfad, 'a', newline='', encoding='utf-8') as f:
+                w = csv.DictWriter(f, felder, delimiter=' ', restval='')
+                if neu:
+                    w.writeheader()
+                w.writerow({k: str(v).replace(' ', '_') for k, v in zeile.items()})
+            if fehlschlaege >= a.geduld:
+                log(f'Kein Fortschritt in {fehlschlaege} Zyklen in Folge -> Lauf endet vorzeitig')
+                break
+    finally:
+        wach_bleiben(False)
+    log(f'Fertig. Champion {n_champ} (Start = 0) in {os.path.join(ordner, "bestes.json")}; '
+        f'alle Champions in {champ_ordner}')
+
+
+if __name__ == '__main__':
+    main()

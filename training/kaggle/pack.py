@@ -15,7 +15,7 @@ import zipfile
 HIER = os.path.dirname(os.path.abspath(__file__))
 TRAINING = os.path.dirname(HIER)
 VIRIA = os.path.dirname(TRAINING)
-DATEIEN = ['nn.py', 'replay.py', 'viria_env.py', 'train_dqn.py', 'train_nacht.py']
+DATEIEN = ['nn.py', 'replay.py', 'viria_env.py', 'train_dqn.py', 'train_nacht.py', 'bewerte_modell.py', 'zyklus.py']
 
 
 def main():
