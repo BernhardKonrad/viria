@@ -1,0 +1,34 @@
+#!/bin/sh
+# Schutz vor dem Push ins oeffentliche Repo:
+#  1. bricht ab, wenn ein zu pushender Commit private Dateien enthaelt
+#  2. laesst Tests und Build laufen
+# Einrichten (einmalig je Klon):  git config core.hooksPath .githooks
+# Notfalls umgehen (nur bewusst!): git push --no-verify
+
+PRIVAT='^(ausarbeitung/|TODO\.md$|STAND\.md$|IDEEN_ERWEITERT\.md$|CLAUDE\.local\.md$|training/ergebnisse/|training/modelle_archiv/|training/kaggle/kaggle_benutzer\.txt$|\.claude/skills/|\.claude/settings\.local\.json$)|(^|/)(access_token|kaggle\.json)$|\.(npz|zip)$'
+NULL=0000000000000000000000000000000000000000
+fehler=0
+
+while read lokal_ref lokal_sha remote_ref remote_sha; do
+  [ "$lokal_sha" = "$NULL" ] && continue            # Branch loeschen
+  if [ "$remote_sha" = "$NULL" ]; then
+    bereich="$lokal_sha --not --remotes"
+  else
+    bereich="$remote_sha..$lokal_sha"
+  fi
+  dateien=$(git rev-list $bereich | while read c; do git diff-tree --no-commit-id --name-only -r --root "$c"; done | sort -u)
+  treffer=$(printf '%s\n' "$dateien" | grep -E "$PRIVAT")
+  if [ -n "$treffer" ]; then
+    echo "PUSH ABGEBROCHEN: private Dateien in den Commits ($lokal_ref):" >&2
+    printf '  %s\n' $treffer >&2
+    fehler=1
+  fi
+done
+[ $fehler -ne 0 ] && exit 1
+
+echo "pre-push: Tests ..." >&2
+npx vitest run --reporter=dot >/dev/null 2>&1 || { echo "PUSH ABGEBROCHEN: Tests schlagen fehl (npx vitest run)" >&2; exit 1; }
+echo "pre-push: Build ..." >&2
+npm run build >/dev/null 2>&1 || { echo "PUSH ABGEBROCHEN: Build schlaegt fehl (npm run build)" >&2; exit 1; }
+echo "pre-push: alles in Ordnung." >&2
+exit 0

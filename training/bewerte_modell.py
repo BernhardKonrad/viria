@@ -15,6 +15,27 @@ from train_dqn import maskiere
 from viria_env import MehrereProzesse
 
 
+def miss(netz, n, spiele=300, gegner='regel', variante='original', prozesse=4, seed=777):
+    """Siegquote des Netzes (ein ausgeloster Sitz, gierig) gegen n-1 Gegner. -> (quote, 95%-Halbbreite, mittlere Runden)"""
+    stufe = 1 if netz.groessen[-1] == 42 else 2
+    env = MehrereProzesse(prozesse, max(1, min(32, spiele // prozesse)), spieler=n, seed=seed + n,
+                          lerner='zufall1', stufe=stufe, gegner=gegner, variante=variante,
+                          pool=[(gegner, 1)])   # Sitz ausgelost: der erste Platz hat einen Vorteil
+    anfragen, _ = env.reset()
+    siege, runden = 0, []
+    while len(runden) < spiele:
+        X = np.stack([q['obs'] for q in anfragen])
+        M = np.stack([q['mask'] for q in anfragen])
+        anfragen, beendet = env.step(maskiere(netz.forward(X), M).argmax(axis=1))
+        for e in beendet:
+            if len(runden) < spiele:
+                siege += e['winner'] in e['lerner']
+                runden.append(e['rounds'])
+    env.close()
+    q = siege / spiele
+    return q, 1.96 * math.sqrt(q * (1 - q) / spiele), float(np.mean(runden))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('modell')
@@ -27,25 +48,9 @@ def main():
     stufe = 1 if netz.groessen[-1] == 42 else 2
     print(f'{a.modell}  (Stufe {stufe})  Variante {a.variante}  gegen {a.gegner}')
     for n in (2, 3, 4):
-        env = MehrereProzesse(a.prozesse, max(1, min(32, a.spiele // a.prozesse)), spieler=n, seed=777 + n,
-                              lerner='zufall1', stufe=stufe, gegner=a.gegner, variante=a.variante,
-                              pool=[(a.gegner, 1)])   # Sitz ausgelost: der erste Platz hat einen Vorteil
-        anfragen, _ = env.reset()
-        siege, runden = 0, []
-        while len(runden) < a.spiele:
-            X = np.stack([q['obs'] for q in anfragen])
-            M = np.stack([q['mask'] for q in anfragen])
-            anfragen, beendet = env.step(maskiere(netz.forward(X), M).argmax(axis=1))
-            for e in beendet:
-                if len(runden) < a.spiele:
-                    siege += e['winner'] in e['lerner']
-                    runden.append(e['rounds'])
-        env.close()
-        q = siege / a.spiele
-        pm = 1.96 * math.sqrt(q * (1 - q) / a.spiele)
-        print(f'  {n} Spieler: {100 * q:5.1f} % ± {100 * pm:.0f}  (Zufall {100 / n:.0f} %), im Mittel {np.mean(runden):.1f} Runden',
+        q, pm, runden = miss(netz, n, a.spiele, a.gegner, a.variante, a.prozesse)
+        print(f'  {n} Spieler: {100 * q:5.1f} % ± {100 * pm:.0f}  (Zufall {100 / n:.0f} %), im Mittel {runden:.1f} Runden',
               flush=True)
-
 
 if __name__ == '__main__':
     main()
