@@ -58,6 +58,29 @@ describe('rl stage 2', () => {
   });
 });
 
+describe('shipped models (public/models)', () => {
+  it('every shipped model plays complete games in the app code path', async () => {
+    const fs = await import('node:fs');
+    const varianten = ['minimal', 'basis2011', 'original'] as const;
+    for (const v of varianten) {
+      const pfad = `public/models/${v}.json`;
+      if (!fs.existsSync(pfad)) continue;
+      const w = JSON.parse(fs.readFileSync(pfad, 'utf8')) as MLPWeights;
+      for (const n of [2, 4]) {
+        let s = newGame({ seed: 11 + n, variante: v, players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
+        let r = 7;
+        const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+        let k = 0;
+        for (; k < 6000 && s.step.t !== 'gameOver'; k++) {
+          const m = nextNeuralBotMove(s, w, rnd)!;
+          s = applyAction(s, m.pid, m.action);
+        }
+        expect(s.step.t, `${v}, ${n} players`).toBe('gameOver');
+      }
+    }
+  }, 300_000);
+});
+
 describe('rl interface', () => {
   it('observation has a fixed size and every core decision has a legal action', () => {
     for (let seed = 1; seed <= 15; seed++) {
