@@ -134,6 +134,29 @@ def status(a):
     print(kaggle('kernels', 'status', f'{benutzer()}/{namen(a.name)[1]}').stdout.strip())
 
 
+def logs(a):
+    """Live-Protokoll eines laufenden Laufs: liest `sekunden` lang mit und zeigt die wichtigen Zeilen."""
+    import re
+    import threading
+    umgebung = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
+    p = subprocess.Popen([sys.executable, '-m', 'kaggle', 'kernels', 'logs', '-f', f'{benutzer()}/{namen(a.name)[1]}'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+                         env=umgebung)
+    zeilen = []
+    t = threading.Thread(target=lambda: zeilen.extend(p.stdout), daemon=True)
+    t.start()
+    t.join(a.sekunden)
+    p.kill()
+    muster = re.compile(a.filter)
+    treffer = [z.rstrip() for z in zeilen if muster.search(z)]
+    for z in treffer[-a.zeilen:]:
+        # Zeitstempel und unwichtige Felder kuerzen
+        z = re.sub(r'\s(gradschritte|verlust|lehrer\w*|eps)=[^\s]+', '', z)
+        print(z[:260])
+    if not treffer:
+        print(f'(keine passenden Zeilen in {a.sekunden} s – Lauf evtl. noch im Start oder fertig: status pruefen)')
+
+
 def holen(a):
     ziel = os.path.join(TRAINING, 'ergebnisse', a.name)
     os.makedirs(ziel, exist_ok=True)
@@ -167,10 +190,15 @@ if __name__ == '__main__':
     s.add_argument('--name', default='kaggle', help='Ergebnisordner auf Kaggle (z.B. kaggle2 fuer Stufe 2)')
     st = sp.add_parser('status')
     st.add_argument('--name', default='kaggle')
+    lg = sp.add_parser('logs', help='Live-Protokoll (Messungen, Liga, Fehler) eines laufenden Laufs')
+    lg.add_argument('--name', default='kaggle')
+    lg.add_argument('--sekunden', type=int, default=50)
+    lg.add_argument('--zeilen', type=int, default=30)
+    lg.add_argument('--filter', default=r'spiele=|Liga:|Startpunkt|Fehler|Error|Traceback|OOM|Zeit abgelaufen|Fertig')
     h = sp.add_parser('holen')
     h.add_argument('--name', default='kaggle', help='lokaler Ergebnisordner unter training/ergebnisse/')
     a, weitere = p.parse_known_args()
     if weitere and a.befehl != 'starten':
         p.error(f'unbekannte Optionen: {weitere}')
     a.weitere = weitere
-    {'einrichten': einrichten, 'starten': starten, 'status': status, 'holen': holen}[a.befehl](a)
+    {'einrichten': einrichten, 'starten': starten, 'status': status, 'logs': logs, 'holen': holen}[a.befehl](a)
