@@ -57,6 +57,27 @@ describe('rules', () => {
     expect(after.infected - before.infected === 1 || after.infected === before.infected).toBe(true);
   });
 
+  it('the director turn ends when only treatments are left: the discard pile is shuffled at most once', () => {
+    const start = game(3, 5);
+    start.deck = (['auranofin', 'pep', 'ctl'] as const).map((kind, i) => ({ id: 700 + i, kind }));
+    start.discard = [];
+    let s = setup(start);
+    const count = (t: string) => s.log.filter((l) => l.text.includes(t)).length;
+    expect(s.step.t).toBe('cardWindow');
+    expect(count('shuffled into a new deck')).toBe(1);
+    expect(count('draws a treatment')).toBe(6); // all three, then all three once more
+    // the next director may shuffle again
+    s = structuredClone(s);
+    expect(s.discard.length).toBe(3);
+    while (s.director === 0 && s.step.t !== 'gameOver') {
+      const m = nextBotMove({ ...s, players: s.players.map((p) => ({ ...p, isBot: true })) });
+      if (!m) break;
+      s = act(s, m.pid, m.action);
+    }
+    expect(s.director).toBe(1);
+    expect(count('shuffled into a new deck')).toBe(2);
+  });
+
   it('Protection nullifies a card, and a second Protection restores it', () => {
     let s = setup(game(3, 3));
     while (s.step.t === 'reaction') s = act(s, waitingOn(s)[0], { type: 'react', cardId: null });

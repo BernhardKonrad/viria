@@ -23,7 +23,8 @@ notes `Notizen.txt`, board `board11.png` (Dropbox `/Bernhard/Viria`).
 6. Mutation points are always placed on a phase bubble (no reserve); no cap per bubble.
 7. Pre-Exposure Prophylaxis / Remove Super Virus last until the player who played/drew
    it is director again.
-8. Empty deck → reshuffle discard pile. No hand limit. No starting hand.
+8. Empty deck → reshuffle discard pile, at most once per director turn (if the deck runs out
+   again, e.g. only treatments are left, the director draws no further card). No hand limit. No starting hand.
 9. 35 tokens per player is a hard limit (empty bag → nothing to produce/place).
 10. Transition: roll < number → productive, > number → latent, = number → free choice;
     each mutation point widens the free-choice band by ±1.

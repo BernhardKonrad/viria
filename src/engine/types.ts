@@ -139,6 +139,8 @@ export interface GameState {
   resume: Step | null;
   /** Director drew a treatment → must draw again after it resolves. */
   drawAgain: boolean;
+  /** Discard pile already reshuffled in this director turn (missing in old saves = no). */
+  reshuffled?: boolean;
   rng: number;               // RNG state (hidden from clients)
   nextId: number;
   log: LogEntry[];

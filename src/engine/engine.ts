@@ -134,7 +134,9 @@ function payMutation(p: Player, n: number): MutationAlloc {
 
 function drawCard(s: GameState): Card | null {
   if (s.deck.length === 0) {
-    if (s.discard.length === 0) return null;
+    // at most one reshuffle per director turn: if only treatments are left, the turn would never end
+    if (s.discard.length === 0 || s.reshuffled) return null;
+    s.reshuffled = true;
     s.deck = s.discard;
     s.discard = [];
     shuffle(s, s.deck);
@@ -359,6 +361,7 @@ function stillstand(s: GameState): boolean {
 
 function startDirectorTurn(s: GameState, director: PlayerId, first = false) {
   s.director = director;
+  s.reshuffled = false;
   if (!first && director === 0) s.round++;
   // expire effects that last "until X is director again"
   for (const ac of [...s.active]) {
