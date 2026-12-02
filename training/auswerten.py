@@ -9,7 +9,7 @@ Gemessen wird ergebnisse/<lauf>/bestes.json (oder --modell) in seiner Variante (
 jeweils zu zweit, zu dritt und zu viert (Sitz ausgelost).
 
 Urteil je Zeile: "besser" = 95-%-Intervall ganz ueber dem Zufallsanteil 1/n, "schlechter" = ganz darunter,
-sonst "gleich auf". Uebernahme-Empfehlung: gegen das App-Netz zu zweit UND zu dritt "besser".
+sonst "gleich auf". Uebernahme-Empfehlung: gegen das App-Netz zu zweit UND zu dritt "besser", nirgends "schlechter".
 
 Ergebnisse: Tabelle auf dem Bildschirm, ergebnisse/<lauf>/auswertung.txt und je Messung eine Zeile in
 modelle_archiv/register.csv (Quelle fuer Ausarbeitung und spaetere Elo-Liste). Uebernimmt nichts in die App.
@@ -118,10 +118,10 @@ def main():
                 f.flush()
 
     if app_urteile:
-        if app_urteile.get(2) == 'besser' and app_urteile.get(3) == 'besser':
+        if app_urteile.get(2) == 'besser' and app_urteile.get(3) == 'besser' and 'schlechter' not in app_urteile.values():
             fazit = 'EMPFEHLUNG: uebernehmen (gegen das App-Netz zu zweit und zu dritt deutlich besser).'
         elif 'schlechter' in app_urteile.values():
-            fazit = 'NICHT uebernehmen: gegen das App-Netz schlechter.'
+            fazit = 'NICHT uebernehmen: gegen das App-Netz bei mindestens einer Spielerzahl schlechter.'
         else:
             fazit = 'Kein klarer Fortschritt gegen das App-Netz (im Rauschen) -> nicht uebernehmen oder mit mehr Partien nachmessen.'
     elif ist_app_netz:

@@ -1,15 +1,16 @@
 """Liga-Zyklus fuer lange Laeufe: Ausbeuter und Hauptnetz im Wechsel, mit Fortschrittspruefung.
 
     python -E training/zyklus.py --name zyklus1 --start-modell public/models/original.json --stunden 11
-           [--ausbeuter training/modelle_archiv/ausbeuter1.json ...] [--haupt-minuten 120] [--ausbeuter-minuten 45]
+           [--ausbeuter training/modelle_archiv/ausbeuter1.json ...] [--haupt-minuten 180] [--ausbeuter-minuten 60]
 
 Ein Zyklus (Phasen sind normale train_nacht.py-Laeufe in Unterordnern von ergebnisse/<name>/):
   A  Ausbeuter: eine Kopie des Champions lernt NUR gegen den Champion (zu zweit).
      Seine Siegquote gegen den Champion = Ausnutzbarkeit (50 % = nicht ausnutzbar). Er kommt in die Liga.
   B  Hauptphase: der Champion trainiert gegen die Liga (Regel-Bot, Champion, eigene Generationen,
      fruehere Champions, alle Ausbeuter – der neueste am staerksten).
-  C  Pruefung mit frischen Partien: Kandidat gegen Champion zu zweit und zu dritt.
-     Uebernommen wird nur, wenn er signifikant besser ist (kombiniertes z > --z-schwelle, einseitig).
+  C  Pruefung mit frischen Partien: Kandidat gegen Champion fuer jede Spielerzahl (--spieler).
+     Uebernommen wird nur, wenn er insgesamt signifikant besser ist (kombiniertes z > --z-schwelle, einseitig)
+     UND bei keiner Spielerzahl signifikant schlechter (z < -z-schwelle), siehe pruefung().
      Sonst: zurueck zum Champion, Lernrate halbieren. Nach --geduld Fehlschlaegen in Folge endet der Lauf
      regulaer (spart Rechenzeit; Kaggle speichert dann trotzdem alles).
 
@@ -34,6 +35,13 @@ from train_nacht import Protokoll, wach_bleiben
 HIER = os.path.dirname(os.path.abspath(__file__))
 
 
+def pruefung(quoten, spiele, schwelle):
+    """quoten: {spielerzahl: Siegquote}. -> (angenommen, kombiniertes z, {spielerzahl: z})"""
+    z = {n: (q - 1 / n) / math.sqrt((1 / n) * (1 - 1 / n) / spiele) for n, q in quoten.items()}
+    gesamt = sum(z.values()) / math.sqrt(len(z))
+    return gesamt > schwelle and min(z.values()) > -schwelle, gesamt, z
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--name', required=True)
@@ -41,8 +49,9 @@ def main():
     p.add_argument('--vergleichs-modell', help='(wird ignoriert: Messlatte ist immer der aktuelle Champion)')
     p.add_argument('--ausbeuter', nargs='*', default=[], help='bereits vorhandene Ausbeuter fuer die Liga')
     p.add_argument('--stunden', type=float, default=11.0)
-    p.add_argument('--haupt-minuten', type=float, default=120)
-    p.add_argument('--ausbeuter-minuten', type=float, default=45)
+    p.add_argument('--haupt-minuten', type=float, default=180,
+                   help='jede Phase verliert anfangs an Staerke (leerer Puffer) und braucht ~1 h, bis sie wieder steigt')
+    p.add_argument('--ausbeuter-minuten', type=float, default=60)
     p.add_argument('--lr', type=float, default=1e-4, help='Lernrate der Hauptphase (wird bei Fehlschlag halbiert)')
     p.add_argument('--lr-min', type=float, default=1.5e-5)
     p.add_argument('--lr-ausbeuter', type=float, default=3e-5)
@@ -64,8 +73,9 @@ def main():
     log = Protokoll(os.path.join(ordner, 'log.txt'))
     ende = datetime.now() + timedelta(hours=a.stunden)
     reserve = timedelta(minutes=a.reserve_minuten)   # Pruefung + Puffer am Ende
-    min_haupt = min(30, a.haupt_minuten)
+    min_haupt = min(90, a.haupt_minuten)      # kuerzer lohnt nicht (siehe --haupt-minuten)
 
+    spielerzahlen = [int(x) for x in a.spieler.split(',')]
     champion = os.path.join(champ_ordner, 'champ_00.json')
     shutil.copyfile(a.start_modell, champion)
     ausbeuter = [os.path.abspath(x) for x in a.ausbeuter]
@@ -167,17 +177,16 @@ def main():
                 zeile.update(entscheidung='Fehler')
             else:
                 ergebnisse = {}
-                for n in (2, 3):
+                for n in spielerzahlen:
                     q, pm = messe(h_pfad, champion, n, seed=7000 + 10 * z)
                     ergebnisse[n] = q
                     zeile[f'vs_champion_{n}sp'] = round(q, 3)
-                zs = [(ergebnisse[n] - 1 / n) / math.sqrt((1 / n) * (1 - 1 / n) / a.pruef_spiele) for n in (2, 3)]
-                zwert = sum(zs) / math.sqrt(len(zs))
+                angenommen, zwert, zs = pruefung(ergebnisse, a.pruef_spiele, a.z_schwelle)
                 zeile['z'] = round(zwert, 2)
                 if ausbeuter:
                     q, _ = messe(ausbeuter[-1], h_pfad, 2, seed=8000 + 10 * z)
                     zeile['neuester_ausbeuter_vs_kandidat'] = round(q, 3)
-                if zwert > a.z_schwelle:
+                if angenommen:
                     n_champ += 1
                     champion = os.path.join(champ_ordner, f'champ_{n_champ:02d}.json')
                     shutil.copyfile(h_pfad, champion)
@@ -188,12 +197,12 @@ def main():
                     fehlschlaege += 1
                     lr = max(a.lr_min, lr / 2)
                     zeile['entscheidung'] = 'verworfen'
-                log(f'Zyklus {z}: Pruefung Kandidat h{z:02d} gegen Champion: 2 Sp {100 * ergebnisse[2]:.1f} %, '
-                    f'3 Sp {100 * ergebnisse[3]:.1f} %, z={zwert:.2f} -> {zeile["entscheidung"]}')
+                log(f'Zyklus {z}: Pruefung Kandidat h{z:02d} gegen Champion: '
+                    + ', '.join(f'{n} Sp {100 * q:.1f} % (z={zs[n]:.1f})' for n, q in ergebnisse.items())
+                    + f', gesamt z={zwert:.2f} -> {zeile["entscheidung"]}')
 
             neu = not os.path.exists(csv_pfad)
-            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', 'vs_champion_2sp',
-                      'vs_champion_3sp', 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
+            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', *[f'vs_champion_{n}sp' for n in spielerzahlen], 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
             with open(csv_pfad, 'a', newline='', encoding='utf-8') as f:
                 w = csv.DictWriter(f, felder, delimiter=' ', restval='')
                 if neu:

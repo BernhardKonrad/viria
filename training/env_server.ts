@@ -111,6 +111,12 @@ function advance(i: number, ended: Ended[]) {
   for (let guard = 0; ; guard++) {
     const d = nextDecision(e.s, rnd, cfg.stufe);
     if (d.kind === 'over' || guard > MAX_DECISIONS) {
+      if (d.kind !== 'over') {   // a game in which the opponents never hand over to the learner: report it
+        console.error('Fehler: endlose Partie abgebrochen ' + JSON.stringify({
+          runde: e.s.round, seed: e.seed, step: e.s.step, log: e.s.log,
+          sitze: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
+        }));
+      }
       const st = e.s.step;
       const winner = st.t === 'gameOver' ? st.winner : -1;
       const n = e.s.players.length;
@@ -122,6 +128,7 @@ function advance(i: number, ended: Ended[]) {
         gegner: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
       });
       envs[i] = e = freshGame();
+      guard = 0;   // otherwise every following game counts as endless too: infinite loop, "ended" eats all memory
       continue;
     }
     const sitz = d.kind === 'core' ? e.sitze[d.pid] : null;
