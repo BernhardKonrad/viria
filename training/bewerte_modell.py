@@ -15,12 +15,12 @@ from train_dqn import maskiere
 from viria_env import MehrereProzesse
 
 
-def miss(netz, n, spiele=300, gegner='regel', variante='original', prozesse=4, seed=777):
+def miss(netz, n, spiele=300, gegner='regel', variante='original', prozesse=4, seed=777, abbruch_datei=None):
     """Siegquote des Netzes (ein ausgeloster Sitz, gierig) gegen n-1 Gegner. -> (quote, 95%-Halbbreite, mittlere Runden)"""
     stufe = 1 if netz.groessen[-1] == 42 else 2
     env = MehrereProzesse(prozesse, max(1, min(32, spiele // prozesse)), spieler=n, seed=seed + n,
                           lerner='zufall1', stufe=stufe, gegner=gegner, variante=variante,
-                          pool=[(gegner, 1)])   # Sitz ausgelost: der erste Platz hat einen Vorteil
+                          pool=[(gegner, 1)], abbruch_datei=abbruch_datei)   # Sitz ausgelost: der erste Platz hat einen Vorteil
     anfragen, _ = env.reset()
     siege, runden = 0, []
     while len(runden) < spiele:

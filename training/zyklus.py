@@ -101,7 +101,8 @@ def main():
         return ziel if os.path.exists(ziel) else None
 
     def messe(netz_pfad, gegner, n, seed):
-        q, pm, _ = miss(MLP.aus_json(netz_pfad), n, a.pruef_spiele, gegner, a.variante, a.prozesse, seed=seed)
+        q, pm, _ = miss(MLP.aus_json(netz_pfad), n, a.pruef_spiele, gegner, a.variante, a.prozesse, seed=seed,
+                        abbruch_datei=os.path.join(ordner, 'abbrueche.jsonl'))
         return q, pm
 
     def champion_veroeffentlichen():

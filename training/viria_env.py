@@ -13,10 +13,12 @@ Jedes beendete Spiel: dict(env, rewards, winner, vp, rounds, players).
 import json
 import os
 import subprocess
+import time
 
 import numpy as np
 
 HIER = os.path.dirname(os.path.abspath(__file__))
+MAX_AUFZEICHNUNGEN = 200      # je Umgebung: so viele abgebrochene Partien werden komplett gespeichert
 SERVER = os.path.join(HIER, 'build', 'env_server.mjs')
 
 
@@ -104,7 +106,9 @@ class MehrereProzesse:
     Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
     """
     def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False, lehrer_modell=None, pool=None):
+                 lehrer=False, lehrer_modell=None, pool=None, abbruch_datei=None):
+        # abbruch_datei: dort werden abgebrochene Partien (Feld 'abbruch') als JSON-Zeilen gesammelt
+        self.abbruch_datei, self.abbrueche = abbruch_datei, 0
         self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante, lehrer,
                                  lehrer_modell, pool) for k in range(prozesse)]
         self.envs = envs
@@ -116,9 +120,22 @@ class MehrereProzesse:
                 x['env'] += k * self.envs
             for x in b:
                 x['env'] += k * self.envs
+                if x.get('abbruch'):
+                    self._merke_abbruch(x)
             anfragen += a
             beendet += b
         return anfragen, beendet
+
+    def _merke_abbruch(self, e):
+        self.abbrueche += 1
+        rec = e.pop('aufzeichnung', None)
+        if self.abbruch_datei:
+            z = {k: e[k] for k in ('abbruch', 'rounds', 'players', 'vp', 'gegner')}
+            z['zeit'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            if self.abbrueche <= MAX_AUFZEICHNUNGEN:      # danach nur noch die Kopfdaten (Dateigroesse)
+                z['aufzeichnung'] = rec
+            with open(self.abbruch_datei, 'a', encoding='utf-8') as f:
+                print(json.dumps(z), file=f)
 
     def reset(self):
         erg = [t.reset() for t in self.teile]

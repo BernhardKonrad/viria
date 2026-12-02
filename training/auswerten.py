@@ -103,7 +103,8 @@ def main():
             w.writeheader()
         for name, pfad, ist_app in gegner:
             for n in spielerzahlen:
-                q, pm, runden = miss(netz, n, a.spiele, pfad, variante, a.prozesse)
+                q, pm, runden = miss(netz, n, a.spiele, pfad, variante, a.prozesse,
+                                     abbruch_datei=os.path.join(os.path.dirname(modell), 'abbrueche.jsonl'))
                 u = urteil(q, pm, n)
                 if ist_app:
                     app_urteile[n] = u

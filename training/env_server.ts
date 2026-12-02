@@ -28,10 +28,11 @@ import {
   ACTION_NAMES, forward, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
   stufeOf, type MLPWeights, type Stufe,
 } from '../src/engine/rl';
+import { neueAufzeichnung, type Aufzeichnung } from '../src/engine/replay';
 import type { Action, GameState, PlayerId, Variante } from '../src/engine/types';
 
 type Politik = { name: string; netz: MLPWeights | null };          // netz null = rule bot
-interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[] }
+interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[]; rec: Aufzeichnung }
 interface PoolEintrag { pfad: string; gewicht: number }
 interface Config {
   envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | 'zufall1' | number[];
@@ -72,10 +73,11 @@ function zieheGegner(): Politik {
 function freshGame(): Env {
   const seed = cfg.seed * 1_000_003 + seedCounter++;
   const n = Array.isArray(cfg.players) ? cfg.players[seed % cfg.players.length] : cfg.players;
-  const s = newGame({
+  const start = {
     seed, targetVP: cfg.targetVP, variante: cfg.variante,
     players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })),
-  });
+  };
+  const s = newGame(start);
   let sitze: (Politik | 'lerner')[];
   if (cfg.learners === 'all') sitze = Array(n).fill('lerner');
   else if (cfg.learners === 'zufall1') {
@@ -85,7 +87,8 @@ function freshGame(): Env {
     const ls = cfg.learners;
     sitze = Array.from({ length: n }, (_, i) => (ls.includes(i) ? 'lerner' : zieheGegner()));
   }
-  return { s, seed, pid: -1, sitze };
+  const namen = sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)).join(', ');
+  return { s, seed, pid: -1, sitze, rec: { ...neueAufzeichnung(start, namen), app: 'Viria training' } };
 }
 
 function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
@@ -106,6 +109,8 @@ function gegnerZug(s: GameState, pid: PlayerId, p: Politik): Action {
 interface Ended {
   env: number; rewards: number[]; winner: number; vp: number[]; rounds: number; players: number;
   lerner: number[]; gegner: string[];
+  /** Set only for aborted games: why, plus a record that nachspielen() can replay. */
+  abbruch?: 'runden' | 'endlos'; aufzeichnung?: Aufzeichnung;
 }
 
 /** Advance until a learner decision is pending. Restarts finished games. */
@@ -130,6 +135,7 @@ function advance(i: number, ended: Ended[]) {
         rewards: e.s.players.map((p) => (p.id === winner ? 1 : -1 / (n - 1))),
         lerner: e.sitze.flatMap((x, k) => (x === 'lerner' ? [k] : [])),
         gegner: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
+        ...(d.kind === 'over' ? {} : { abbruch: zuLang ? 'runden' as const : 'endlos' as const, aufzeichnung: e.rec }),
       });
       envs[i] = e = freshGame();
       guard = 0;   // otherwise every following game counts as endless too: infinite loop, "ended" eats all memory
@@ -139,6 +145,7 @@ function advance(i: number, ended: Ended[]) {
     if (sitz === 'lerner') { e.pid = d.pid; return; }
     const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid, sitz as Politik);
     e.s = applyAction(e.s, d.pid, action);
+    e.rec.zuege.push({ pid: d.pid, action });
     trim(e.s);
   }
 }
@@ -229,6 +236,7 @@ rl.on('line', (line) => {
         const action = toAction(e.s, e.pid, a);
         if (!action) throw new Error(`illegal action ${a} (${ACTION_NAMES[a]}) for env ${i}`);
         e.s = applyAction(e.s, e.pid, action);
+        e.rec.zuege.push({ pid: e.pid, action });
         trim(e.s);
         advance(i, ended);
       });

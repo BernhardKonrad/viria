@@ -149,7 +149,8 @@ def main():
 
     spielerzahlen = [int(x) for x in a.spieler.split(',')]
     env = MehrereProzesse(a.prozesse, a.envs, spieler=spielerzahlen, seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
-                          lehrer=a.lehrer_spiele > 0 or bool(a.lehrer_modell), lehrer_modell=a.lehrer_modell, lerner=a.lerner)
+                          lehrer=a.lehrer_spiele > 0 or bool(a.lehrer_modell), lehrer_modell=a.lehrer_modell, lerner=a.lerner,
+                         abbruch_datei=os.path.join(ordner, 'abbrueche.jsonl'))
     anfragen, _ = env.reset()
     obs_dim, n_akt = env.obs_dim, env.n_aktionen
     start = MLP.aus_json(a.start_modell) if a.start_modell else None
@@ -282,7 +283,7 @@ def main():
                      lehrer_treffer=round(float(np.mean(treffer[-20000:])), 3) if treffer else 0,
                      passiv=round(float(np.mean(passiv[-20000:])), 3) if passiv else 0,
                      runden_training=round(float(np.mean(runden_training[-500:])), 1) if runden_training else 0,
-                     **ergebnis, vorsprung=round(guete, 3))
+                     **ergebnis, vorsprung=round(guete, 3), abbrueche=env.abbrueche)
         neu = not os.path.exists(csv_pfad)
         with open(csv_pfad, 'a', newline='') as f:
             w = csv.DictWriter(f, fieldnames=list(zeile.keys()), delimiter=' ')
