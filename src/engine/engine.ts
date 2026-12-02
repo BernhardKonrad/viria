@@ -8,6 +8,22 @@ import { BUBBLES } from './types';
 export class RuleError extends Error {}
 const fail = (msg: string): never => { throw new RuleError(msg); };
 
+/**
+ * Deep copy of plain game data (numbers, strings, arrays, objects). Much faster than structuredClone,
+ * which took about two thirds of the simulation time. Requires that no object is referenced twice.
+ */
+export function kopie<T>(x: T): T {
+  if (typeof x !== 'object' || x === null) return x;
+  if (Array.isArray(x)) {
+    const out = new Array(x.length);
+    for (let i = 0; i < x.length; i++) out[i] = kopie(x[i]);
+    return out as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const k in x) out[k] = kopie(x[k]);
+  return out as T;
+}
+
 // ---------------------------------------------------------------- RNG
 export function rand(s: GameState): number {
   s.rng = (s.rng + 0x6d2b79f5) | 0;
@@ -210,7 +226,7 @@ export function waitingOn(s: GameState): PlayerId[] {
 // ---------------------------------------------------------------- main reducer
 export function applyAction(prev: GameState, pid: PlayerId, a: Action): GameState {
   if (prev.step.t === 'gameOver') fail('The game is over');
-  const s: GameState = structuredClone(prev);
+  const s: GameState = kopie(prev);
   dispatch(s, pid, a);
   checkWin(s);
   return s;
@@ -1050,7 +1066,7 @@ function transmissionAction(s: GameState, p: Player, a: Action) {
 // ---------------------------------------------------------------- views (for multiplayer)
 /** Redact information a given player must not see. */
 export function viewFor(s: GameState, viewer: PlayerId): GameState {
-  const v = structuredClone(s);
+  const v = kopie(s);
   v.rng = 0;
   v.deck = v.deck.map(() => ({ id: 0, kind: 'protection' as CardKind }));
   for (const p of v.players) {

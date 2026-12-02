@@ -31,6 +31,8 @@ import {
 import { neueAufzeichnung, type Aufzeichnung } from '../src/engine/replay';
 import type { Action, GameState, PlayerId, Variante } from '../src/engine/types';
 
+Error.stackTraceLimit = 0;   // illegal moves are tested by throwing RuleError: building the stack trace took ~17 % of the time
+
 type Politik = { name: string; netz: MLPWeights | null };          // netz null = rule bot
 interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[]; rec: Aufzeichnung }
 interface PoolEintrag { pfad: string; gewicht: number }

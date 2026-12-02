@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAction, canApply, newGame, supply, victoryPoints, waitingOn, productionYield } from './engine';
+import { applyAction, canApply, kopie, newGame, supply, victoryPoints, waitingOn, productionYield } from './engine';
 import { nextBotMove } from './bot';
 import type { Action, Card, GameState, PlayerId } from './types';
 
@@ -175,6 +175,31 @@ describe('variants', () => {
       expect(s.players.every((p) => p.transmitted === 0 && p.dcBlood === 0 && p.dcLymph === 0)).toBe(true);
     }
     expect(s.step.t).toBe('gameOver');
+  });
+});
+
+/** Objects that appear more than once in a state (a fast copy would silently separate them). */
+function doppelte(x: unknown, gesehen = new Set<object>()): number {
+  if (typeof x !== 'object' || x === null) return 0;
+  if (gesehen.has(x)) return 1;
+  gesehen.add(x);
+  return Object.values(x).reduce((n: number, v) => n + doppelte(v, gesehen), 0);
+}
+
+describe('fast copy', () => {
+  it('equals structuredClone in whole games, and no state references an object twice', () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      let s = game(2 + (seed % 3), seed, true);
+      for (let k = 0; k < 20000 && s.step.t !== 'gameOver'; k++) {
+        const c = kopie(s);
+        expect(c).not.toBe(s);
+        if (k % 10 === 0) expect(c).toStrictEqual(structuredClone(s));
+        if (doppelte(s)) throw new Error(`shared object at seed ${seed}, step ${JSON.stringify(s.step)}`);
+        const m = nextBotMove(s)!;
+        s = applyAction(s, m.pid, m.action);
+      }
+      expect(s.step.t).toBe('gameOver');
+    }
   });
 });
 
