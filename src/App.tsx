@@ -57,7 +57,8 @@ export default function App() {
   const lastN = useRef<number>(game?.log.at(-1)?.n ?? 0);
   // trained networks per rule variant, listed in public/models/index.json
   type Modell = MLPWeights & { meta?: Record<string, unknown> };
-  type IndexEintrag = { datei: string; name: string };
+  // stufe = difficulty shown in the setup; entries are listed from easy to hard
+  type IndexEintrag = { datei: string; stufe: string; name: string };
   const [modellIndex, setModellIndex] = useState<Partial<Record<Variante, IndexEintrag[]>>>({});
   const [models, setModels] = useState<Record<string, Modell>>({});
   useEffect(() => {
@@ -79,10 +80,10 @@ export default function App() {
       .catch(() => {});
   }, []);
   const gegnerOptionen = (v: Variante): GegnerOption[] => [
-    { id: 'regel', label: 'Classic', info: 'hand-written rules', ok: true },
+    { id: 'regel', label: 'Easy', info: 'hand-written rules', ok: true },
     ...(modellIndex[v] ?? []).map((e) => {
       const m = models[e.datei];
-      return { id: e.datei, label: e.name, info: m ? `${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : 'loading…', ok: !!m };
+      return { id: e.datei, label: e.stufe, info: m ? `${e.name}, ${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : 'loading…', ok: !!m };
     }),
   ];
   const [gegnerDatei, setGegnerDatei] = useState<string>(() => load<string>(GEGNER_KEY) ?? 'regel');

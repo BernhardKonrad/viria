@@ -90,8 +90,8 @@ export function Setup({ prefs, onStart, onBack, gegnerOptionen }: {
   const [p, setP] = useState<Prefs>({ ...prefs, variante: prefs.variante ?? 'original' });
   const optionen = gegnerOptionen(p.variante);
   const gewaehlt = p.gegner?.[p.variante];
-  // default: the first trained network of this variant, otherwise the rule bot
-  const aktiv = optionen.find((o) => o.id === gewaehlt && o.ok)?.id ?? optionen.find((o) => o.ok && o.id !== 'regel')?.id ?? 'regel';
+  // default: the strongest trained network of this variant (listed last), otherwise the rule bot
+  const aktiv = optionen.find((o) => o.id === gewaehlt && o.ok)?.id ?? optionen.filter((o) => o.ok).at(-1)?.id ?? 'regel';
   const waehle = (id: string) => setP({ ...p, gegner: { ...(p.gegner ?? {}), [p.variante]: id } });
   return (
     <div className="screen" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
@@ -117,7 +117,7 @@ export function Setup({ prefs, onStart, onBack, gegnerOptionen }: {
         <div className="seg">
           {[1, 2, 3].map((n) => <button key={n} className={`btn ${p.bots === n ? 'on' : ''}`} onClick={() => setP({ ...p, bots: n })}>{n}</button>)}
         </div>
-        <label className="field-label">Opponent</label>
+        <label className="field-label">Difficulty</label>
         <div className="seg">
           {optionen.map((o) => (
             <button key={o.id} className={`btn ${aktiv === o.id ? 'on' : ''}`} disabled={!o.ok} onClick={() => waehle(o.id)}>

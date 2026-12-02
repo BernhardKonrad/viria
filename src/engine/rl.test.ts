@@ -78,11 +78,11 @@ describe('shipped models (public/models)', () => {
   it('every shipped model plays complete games in the app code path', async () => {
     const fs = await import('node:fs');
     const varianten = ['minimal', 'basis2011', 'original'] as const;
+    const index = JSON.parse(fs.readFileSync('public/models/index.json', 'utf8')) as Record<(typeof varianten)[number], { datei: string; stufe: string }[]>;
     for (const v of varianten) {
-      const pfad = `public/models/${v}.json`;
-      if (!fs.existsSync(pfad)) continue;
-      const w = JSON.parse(fs.readFileSync(pfad, 'utf8')) as MLPWeights;
-      for (const n of [2, 4]) {
+      for (const { datei, stufe } of index[v]) for (const n of [2, 4]) {
+        expect(['Medium', 'Hard']).toContain(stufe);
+        const w = JSON.parse(fs.readFileSync(`public/models/${datei}`, 'utf8')) as MLPWeights;
         let s = newGame({ seed: 11 + n, variante: v, players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
         let r = 7;
         const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
@@ -91,7 +91,7 @@ describe('shipped models (public/models)', () => {
           const m = nextNeuralBotMove(s, w, rnd)!;
           s = applyAction(s, m.pid, m.action);
         }
-        expect(s.step.t, `${v}, ${n} players`).toBe('gameOver');
+        expect(s.step.t, `${v}, ${datei}, ${n} players`).toBe('gameOver');
       }
     }
   }, 300_000);
