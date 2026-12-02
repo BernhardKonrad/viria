@@ -6,11 +6,13 @@
 Ein Zyklus (Phasen sind normale train_nacht.py-Laeufe in Unterordnern von ergebnisse/<name>/):
   A  Ausbeuter: eine Kopie des Champions lernt NUR gegen den Champion (zu zweit).
      Seine Siegquote gegen den Champion = Ausnutzbarkeit (50 % = nicht ausnutzbar). Er kommt in die Liga.
-  B  Hauptphase: der Champion trainiert gegen die Liga (Regel-Bot, Champion, eigene Generationen,
-     fruehere Champions, alle Ausbeuter – der neueste am staerksten).
-  C  Pruefung mit frischen Partien: Kandidat gegen Champion fuer jede Spielerzahl (--spieler).
+  B  Hauptphase: der Champion trainiert gegen die Liga (Champion, eigene Generationen, fruehere Champions,
+     feste Gegner aus --liga-gegner, alle Ausbeuter – der neueste am staerksten). Ohne Regel-Bot (zu schwach).
+     Doppelte Eintraege in --spieler gewichten das Training (2,3,4,4 = jede zweite Partie zu viert).
+  C  Pruefung mit frischen Partien: Kandidat gegen Champion fuer jede Spielerzahl (--spieler); dazu Kandidat gegen
+     jeden --liga-gegner, verglichen mit dem, was der Champion gegen ihn erreicht.
      Uebernommen wird nur, wenn er insgesamt signifikant besser ist (kombiniertes z > --z-schwelle, einseitig)
-     UND bei keiner Spielerzahl signifikant schlechter (z < -z-schwelle), siehe pruefung().
+     UND in keiner Einzelpruefung signifikant schlechter (z < -z-schwelle), siehe pruefung().
      Sonst: zurueck zum Champion, Lernrate halbieren. Nach --geduld Fehlschlaegen in Folge endet der Lauf
      regulaer (spart Rechenzeit; Kaggle speichert dann trotzdem alles).
 
@@ -35,9 +37,14 @@ from train_nacht import Protokoll, wach_bleiben
 HIER = os.path.dirname(os.path.abspath(__file__))
 
 
-def pruefung(quoten, spiele, schwelle):
-    """quoten: {spielerzahl: Siegquote}. -> (angenommen, kombiniertes z, {spielerzahl: z})"""
+def pruefung(quoten, spiele, schwelle, vergleiche=None):
+    """quoten: {spielerzahl: Siegquote gegen den Champion}.
+    vergleiche: {schluessel: (Quote des Kandidaten, Quote des Champions)} gegen denselben dritten Gegner.
+    -> (angenommen, kombiniertes z, {spielerzahl oder schluessel: z})"""
     z = {n: (q - 1 / n) / math.sqrt((1 / n) * (1 - 1 / n) / spiele) for n, q in quoten.items()}
+    for k, (neu, alt) in (vergleiche or {}).items():
+        mitte = (neu + alt) / 2
+        z[k] = (neu - alt) / math.sqrt(max(mitte * (1 - mitte), 1e-9) * 2 / spiele)
     gesamt = sum(z.values()) / math.sqrt(len(z))
     return gesamt > schwelle and min(z.values()) > -schwelle, gesamt, z
 
@@ -48,6 +55,7 @@ def main():
     p.add_argument('--start-modell', required=True, help='erster Champion')
     p.add_argument('--vergleichs-modell', help='(wird ignoriert: Messlatte ist immer der aktuelle Champion)')
     p.add_argument('--ausbeuter', nargs='*', default=[], help='bereits vorhandene Ausbeuter fuer die Liga')
+    p.add_argument('--liga-gegner', nargs='*', default=[], help='feste Gegner fuer Liga und Pruefung, z.B. das App-Netz')
     p.add_argument('--stunden', type=float, default=11.0)
     p.add_argument('--haupt-minuten', type=float, default=180,
                    help='jede Phase verliert anfangs an Staerke (leerer Puffer) und braucht ~1 h, bis sie wieder steigt')
@@ -58,12 +66,12 @@ def main():
     p.add_argument('--pruef-spiele', type=int, default=400, help='Partien je Pruefung (Kandidat gegen Champion)')
     p.add_argument('--z-schwelle', type=float, default=1.64, help='1.64 = einseitig 95 %%')
     p.add_argument('--geduld', type=int, default=2, help='so viele Fehlschlaege in Folge beenden den Lauf')
-    p.add_argument('--spieler', default='2,3,4')
+    p.add_argument('--spieler', default='2,3,4', help='Doppelte gewichten das Training, z.B. 2,3,4,4')
     p.add_argument('--stufe', type=int, default=2)
     p.add_argument('--variante', default='original')
     p.add_argument('--prozesse', type=int, default=4)
     p.add_argument('--envs', type=int, default=32)
-    p.add_argument('--reserve-minuten', type=float, default=15)
+    p.add_argument('--reserve-minuten', type=float, default=30)
     p.add_argument('--ohne-app-export', action='store_true', help='(ohne Wirkung, fuer kaggle_start.py)')
     a = p.parse_args()
 
@@ -75,13 +83,14 @@ def main():
     reserve = timedelta(minutes=a.reserve_minuten)   # Pruefung + Puffer am Ende
     min_haupt = min(90, a.haupt_minuten)      # kuerzer lohnt nicht (siehe --haupt-minuten)
 
-    spielerzahlen = [int(x) for x in a.spieler.split(',')]
+    spielerzahlen = sorted({int(x) for x in a.spieler.split(',')})
+    liga_gegner = [os.path.abspath(x) for x in a.liga_gegner]
     champion = os.path.join(champ_ordner, 'champ_00.json')
     shutil.copyfile(a.start_modell, champion)
     ausbeuter = [os.path.abspath(x) for x in a.ausbeuter]
-    for x in ausbeuter:
+    for x in ausbeuter + liga_gegner:
         if not os.path.exists(x):
-            sys.exit(f'Ausbeuter nicht gefunden: {x}')
+            sys.exit(f'Modell nicht gefunden: {x}')
     lr, fehlschlaege, n_champ = a.lr, 0, 0
     csv_pfad = os.path.join(ordner, 'zyklus.csv')
     log(f'Zyklus-Lauf {a.name}: Start {a.start_modell}, {len(ausbeuter)} Ausbeuter, Ende spaetestens {ende:%H:%M}')
@@ -113,6 +122,14 @@ def main():
                                          erstellt=f'{datetime.now():%Y-%m-%d %H:%M}')
         with open(os.path.join(ordner, 'bestes.json'), 'w', encoding='utf-8') as f:
             json.dump(d, f)
+
+    champ_quoten = {}             # (Champion, Gegner, Spielerzahl) -> Quote (Vergleichswert der Pruefung, einmal gemessen)
+
+    def champion_gegen(gegner, n):
+        k = (champion, gegner, n)
+        if k not in champ_quoten:
+            champ_quoten[k] = messe(champion, gegner, n, seed=6000)[0]
+        return champ_quoten[k]
 
     champion_veroeffentlichen()
     wach_bleiben(True)
@@ -150,12 +167,14 @@ def main():
             if minuten < min_haupt:
                 log('Zu wenig Zeit fuer eine Hauptphase')
                 break
-            liga = {'regel': 0.1, 'stufe1': 0.2, 'generationen': 0.2}
+            liga = {'regel': 0.0, 'stufe1': 0.2, 'generationen': 0.2}
+            for x in liga_gegner:
+                liga[x] = 0.2 / len(liga_gegner)
             frueher = [os.path.join(champ_ordner, f'champ_{i:02d}.json') for i in range(max(0, n_champ - 3), n_champ)]
             for x in frueher:
                 liga[x] = 0.1 / len(frueher)
             if ausbeuter:
-                anteil = 0.4 if frueher else 0.5
+                anteil = 0.3 if frueher else 0.4
                 if len(ausbeuter) == 1:
                     liga[ausbeuter[0]] = anteil
                 else:
@@ -163,12 +182,11 @@ def main():
                     for x in ausbeuter[:-1][-4:]:
                         liga[x] = anteil / 2 / len(ausbeuter[:-1][-4:])
             else:
-                liga['generationen'] += 0.4 if frueher else 0.5
-            if not frueher:
-                liga['stufe1'] += 0.1 if ausbeuter else 0.0
+                liga['generationen'] += 0.3 if frueher else 0.4
             liga_text = ','.join(f'{k}:{v:.4f}' for k, v in liga.items())
             h_pfad = phase(f'h{z:02d}', minuten,
                            ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', a.spieler,
+                            '--modell-spieler', ','.join(map(str, spielerzahlen)),
                             '--liga', liga_text, '--lr', str(lr), '--generation-minuten', str(max(1, minuten / 4)),
                             '--bewerte-minuten', str(max(1, minuten / 3)), '--bewertungs-spiele', '200'])
 
@@ -182,7 +200,15 @@ def main():
                     q, pm = messe(h_pfad, champion, n, seed=7000 + 10 * z)
                     ergebnisse[n] = q
                     zeile[f'vs_champion_{n}sp'] = round(q, 3)
-                angenommen, zwert, zs = pruefung(ergebnisse, a.pruef_spiele, a.z_schwelle)
+                vergleiche = {}
+                for g in liga_gegner:
+                    for n in spielerzahlen:
+                        q, _ = messe(h_pfad, g, n, seed=7500 + 10 * z)
+                        alt = champion_gegen(g, n)
+                        kurz = f'{os.path.basename(g)[:-5]}_{n}sp'
+                        vergleiche[kurz] = (q, alt)
+                        zeile[f'kandidat_vs_{kurz}'], zeile[f'champion_vs_{kurz}'] = round(q, 3), round(alt, 3)
+                angenommen, zwert, zs = pruefung(ergebnisse, a.pruef_spiele, a.z_schwelle, vergleiche)
                 zeile['z'] = round(zwert, 2)
                 if ausbeuter:
                     q, _ = messe(ausbeuter[-1], h_pfad, 2, seed=8000 + 10 * z)
@@ -200,10 +226,14 @@ def main():
                     zeile['entscheidung'] = 'verworfen'
                 log(f'Zyklus {z}: Pruefung Kandidat h{z:02d} gegen Champion: '
                     + ', '.join(f'{n} Sp {100 * q:.1f} % (z={zs[n]:.1f})' for n, q in ergebnisse.items())
+                    + ''.join(f', {k} {100 * neu:.1f} statt {100 * alt:.1f} % (z={zs[k]:.1f})'
+                              for k, (neu, alt) in vergleiche.items())
                     + f', gesamt z={zwert:.2f} -> {zeile["entscheidung"]}')
 
             neu = not os.path.exists(csv_pfad)
-            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', *[f'vs_champion_{n}sp' for n in spielerzahlen], 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
+            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', *[f'vs_champion_{n}sp' for n in spielerzahlen],
+                      *[f'{w}_vs_{os.path.basename(g)[:-5]}_{n}sp' for g in liga_gegner for n in spielerzahlen
+                        for w in ('kandidat', 'champion')], 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
             with open(csv_pfad, 'a', newline='', encoding='utf-8') as f:
                 w = csv.DictWriter(f, felder, delimiter=' ', restval='')
                 if neu:

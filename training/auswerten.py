@@ -5,7 +5,7 @@
 Gemessen wird ergebnisse/<lauf>/bestes.json (oder --modell) in seiner Variante (aus den Metadaten) gegen
   - das aktuelle App-Netz der Variante (public/models/<variante>.json)  -> Erfolgskriterium
   - alle Ausbeuter aus modelle_archiv/ausbeuter*.json (nur Original)      -> Ausnutzbarkeit
-  - den Regel-Bot                                                          -> Grundniveau
+  - den Regel-Bot nur mit --mit-regel (zu schwach als Massstab)            -> Grundniveau
 jeweils zu zweit, zu dritt und zu viert (Sitz ausgelost).
 
 Urteil je Zeile: "besser" = 95-%-Intervall ganz ueber dem Zufallsanteil 1/n, "schlechter" = ganz darunter,
@@ -58,7 +58,7 @@ def main():
     p.add_argument('--holen', action='store_true', help='vorher von Kaggle holen (kaggle_lauf.py holen)')
     p.add_argument('--modell', help='statt ergebnisse/<lauf>/bestes.json')
     p.add_argument('--gegner', help='zusaetzliche Gegner (Kommaliste von .json)')
-    p.add_argument('--ohne-regel', action='store_true')
+    p.add_argument('--mit-regel', action='store_true', help='auch gegen den Regel-Bot messen')
     p.add_argument('--spiele', type=int, default=300)
     p.add_argument('--spieler', default='2,3,4')
     p.add_argument('--prozesse', type=int, default=4)
@@ -84,7 +84,7 @@ def main():
         gegner += [(os.path.basename(g)[:-5], g, False) for g in sorted(glob.glob(os.path.join(ARCHIV, 'ausbeuter*.json')))]
     if a.gegner:
         gegner += [(os.path.basename(g)[:-5], g, False) for g in a.gegner.split(',')]
-    if not a.ohne_regel:
+    if a.mit_regel:
         gegner.append(('Regel-Bot', 'regel', False))
     eigen = fingerabdruck(modell)
     ist_app_netz = os.path.exists(app) and fingerabdruck(app) == eigen

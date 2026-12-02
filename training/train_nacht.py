@@ -138,6 +138,7 @@ def main():
                    help='Gegnerpool fuer zufall1: Gewichte fuer Regel-Bot, Stufe-1-Netz und eingefrorene Generationen')
     p.add_argument('--generation-minuten', type=float, default=120, help='so oft wird eine neue Generation eingefroren')
     p.add_argument('--spieler', default='2,3,4', help='Spielerzahlen fuer Training und Bewertung, z.B. "2" fuer den Ausbeuter-Test')
+    p.add_argument('--modell-spieler', help='Spielerzahlen der Messung gegen das Vergleichsmodell (Standard: nur 2 und 3 aus --spieler)')
     p.add_argument('--ohne-regel-bewertung', action='store_true', help='nur gegen das Vergleichsmodell messen (spart Zeit)')
     a = p.parse_args()
 
@@ -147,8 +148,9 @@ def main():
     ckpt = os.path.join(ordner, 'checkpoint.npz')
     ende = datetime.now() + timedelta(hours=a.stunden)
 
-    spielerzahlen = [int(x) for x in a.spieler.split(',')]
-    env = MehrereProzesse(a.prozesse, a.envs, spieler=spielerzahlen, seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
+    gewichtet = [int(x) for x in a.spieler.split(',')]      # Doppelte gewichten das Training (2,3,4,4)
+    spielerzahlen = sorted(set(gewichtet))
+    env = MehrereProzesse(a.prozesse, a.envs, spieler=gewichtet, seed=a.seed + int(time.time()) % 10000, stufe=a.stufe, variante=a.variante,
                           lehrer=a.lehrer_spiele > 0 or bool(a.lehrer_modell), lehrer_modell=a.lehrer_modell, lerner=a.lerner,
                          abbruch_datei=os.path.join(ordner, 'abbrueche.jsonl'))
     anfragen, _ = env.reset()
@@ -269,7 +271,8 @@ def main():
         guete_regel = guete
         if a.vergleichs_modell:
             # zusaetzlich gegen das gespeicherte Netz (z.B. Stufe 1) – die ehrlichere Messlatte
-            modell_n = [n for n in spielerzahlen if n in (2, 3)] or spielerzahlen[:1]
+            modell_n = ([int(x) for x in a.modell_spieler.split(',')] if a.modell_spieler
+                        else [n for n in spielerzahlen if n in (2, 3)] or spielerzahlen[:1])
             for n in modell_n:
                 q, _ = bewerte(online, a.prozesse, a.bewertungs_spiele, n, seed=5252 + n, stufe=a.stufe,
                                gegner=a.vergleichs_modell, variante=a.variante)
