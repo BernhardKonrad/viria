@@ -5,7 +5,7 @@
 # Einrichten (einmalig je Klon):  git config core.hooksPath .githooks
 # Notfalls umgehen (nur bewusst!): git push --no-verify
 
-PRIVAT='^(ausarbeitung/|TODO\.md$|STAND\.md$|IDEEN_ERWEITERT\.md$|CLAUDE\.local\.md$|training/ergebnisse/|training/modelle_archiv/|training/kaggle/kaggle_benutzer\.txt$|\.claude/skills/|\.claude/settings\.local\.json$)|(^|/)(access_token|kaggle\.json)$|\.(npz|zip)$'
+PRIVAT='^(ausarbeitung/|TODO\.md$|STAND\.md$|IDEEN_ERWEITERT\.md$|REGELLUECKEN\.md$|CLAUDE\.local\.md$|training/ergebnisse/|training/modelle_archiv/|training/kaggle/kaggle_benutzer\.txt$|\.claude/skills/|\.claude/settings\.local\.json$)|(^|/)(access_token|kaggle\.json)$|\.(npz|zip)$'
 NULL=0000000000000000000000000000000000000000
 fehler=0
 
