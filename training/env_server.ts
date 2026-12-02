@@ -46,6 +46,8 @@ let lehrerNetz: MLPWeights | null = null;
 const netzCache = new Map<string, MLPWeights>();
 const rnd = () => { rngState = (rngState * 16807) % 2147483647; return rngState / 2147483647; };
 const MAX_DECISIONS = 8000;
+/** Training and evaluation: longer games end without a winner (reward 0 for everyone). Normal games take 10-20 rounds. */
+const MAX_RUNDEN = 100;
 const REGEL: Politik = { name: 'regel', netz: null };
 
 function ladeNetz(pfad: string): MLPWeights {
@@ -110,8 +112,9 @@ function advance(i: number, ended: Ended[]) {
   let e = envs[i];
   for (let guard = 0; ; guard++) {
     const d = nextDecision(e.s, rnd, cfg.stufe);
-    if (d.kind === 'over' || guard > MAX_DECISIONS) {
-      if (d.kind !== 'over') {   // a game in which the opponents never hand over to the learner: report it
+    const zuLang = e.s.round > MAX_RUNDEN;
+    if (d.kind === 'over' || zuLang || guard > MAX_DECISIONS) {
+      if (d.kind !== 'over' && !zuLang) {   // a game in which the opponents never hand over to the learner: report it
         console.error('Fehler: endlose Partie abgebrochen ' + JSON.stringify({
           runde: e.s.round, seed: e.seed, step: e.s.step, log: e.s.log,
           sitze: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
