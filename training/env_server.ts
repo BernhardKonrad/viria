@@ -46,8 +46,9 @@ let lehrerNetz: MLPWeights | null = null;
 const netzCache = new Map<string, MLPWeights>();
 const rnd = () => { rngState = (rngState * 16807) % 2147483647; return rngState / 2147483647; };
 const MAX_DECISIONS = 8000;
-/** Training and evaluation: longer games end without a winner (reward 0 for everyone). Normal games take 10-20 rounds. */
-const MAX_RUNDEN = 100;
+/** Training and evaluation: longer games end without a winner and count as a loss for everyone
+ *  (so that stalling is never better than losing). Normal games take 10-20 rounds. */
+const MAX_RUNDEN = 50;
 const REGEL: Politik = { name: 'regel', netz: null };
 
 function ladeNetz(pfad: string): MLPWeights {
@@ -126,7 +127,7 @@ function advance(i: number, ended: Ended[]) {
       ended.push({
         env: i, winner, rounds: e.s.round, players: n,
         vp: e.s.players.map((p) => victoryPoints(e.s, p.id)),
-        rewards: e.s.players.map((p) => (winner < 0 ? 0 : p.id === winner ? 1 : -1 / (n - 1))),
+        rewards: e.s.players.map((p) => (p.id === winner ? 1 : -1 / (n - 1))),
         lerner: e.sitze.flatMap((x, k) => (x === 'lerner' ? [k] : [])),
         gegner: e.sitze.map((x) => (x === 'lerner' ? 'lerner' : x.name)),
       });
