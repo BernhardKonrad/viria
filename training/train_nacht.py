@@ -79,21 +79,9 @@ def lade_checkpoint(pfad, online, target):
 def bewerte(online, prozesse, spiele, spieler, seed, stufe=1, gegner='regel', variante='original'):
     """Ein Netz-Spieler (Sitz ausgelost, gierig) gegen Regel-Bots oder ein gespeichertes Netz.
     Siegquote und mittlere Rundenzahl."""
-    envs = max(1, min(32, spiele // prozesse))
-    env = MehrereProzesse(prozesse, envs, spieler=spieler, seed=seed, lerner='zufall1', stufe=stufe, gegner=gegner, variante=variante,
-                          pool=[(gegner, 1)])   # Sitz wird ausgelost (erster Platz hat einen Vorteil)
-    anfragen, _ = env.reset()
-    siege, runden = 0, []
-    while len(runden) < spiele:
-        X = np.stack([a['obs'] for a in anfragen])
-        M = np.stack([a['mask'] for a in anfragen])
-        anfragen, beendet = env.step(maskiere(online.forward(X), M).argmax(axis=1))
-        for e in beendet:
-            if len(runden) < spiele:
-                siege += e['winner'] in e['lerner']
-                runden.append(e['rounds'])
-    env.close()
-    return siege / spiele, float(np.mean(runden))
+    from bewerte_modell import miss          # dieselbe unverzerrte Messung wie ueberall (stufe folgt aus dem Netz)
+    q, _, runden = miss(online, spieler, spiele, gegner, variante, prozesse, seed=seed)
+    return q, runden
 
 
 # ---------------------------------------------------------------- Training

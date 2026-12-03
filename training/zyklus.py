@@ -56,6 +56,8 @@ def main():
     p.add_argument('--vergleichs-modell', help='(wird ignoriert: Messlatte ist immer der aktuelle Champion)')
     p.add_argument('--ausbeuter', nargs='*', default=[], help='bereits vorhandene Ausbeuter fuer die Liga')
     p.add_argument('--liga-gegner', nargs='*', default=[], help='feste Gegner fuer Liga und Pruefung, z.B. das App-Netz')
+    p.add_argument('--breite', help='versteckte Schichten des Start-Champions vorher verbreitern, z.B. 512,512 '
+                                    '(verhaelt sich anfangs exakt wie vorher, siehe MLP.verbreitert)')
     p.add_argument('--stunden', type=float, default=11.0)
     p.add_argument('--haupt-minuten', type=float, default=180,
                    help='jede Phase verliert anfangs an Staerke (leerer Puffer) und braucht ~1 h, bis sie wieder steigt')
@@ -63,6 +65,9 @@ def main():
     p.add_argument('--lr', type=float, default=1e-4, help='Lernrate der Hauptphase (wird bei Fehlschlag halbiert)')
     p.add_argument('--lr-min', type=float, default=1.5e-5)
     p.add_argument('--lr-ausbeuter', type=float, default=3e-5)
+    p.add_argument('--haupt-bewertungen', type=int, default=5,
+                   help='so oft wird in einer Hauptphase gemessen; der beste Stand wird Kandidat')
+    p.add_argument('--phasen-spiele', type=int, default=300, help='Partien je Spielerzahl bei diesen Messungen')
     p.add_argument('--pruef-spiele', type=int, default=400, help='Partien je Pruefung (Kandidat gegen Champion)')
     p.add_argument('--z-schwelle', type=float, default=1.64, help='1.64 = einseitig 95 %%')
     p.add_argument('--geduld', type=int, default=2, help='so viele Fehlschlaege in Folge beenden den Lauf')
@@ -87,13 +92,22 @@ def main():
     liga_gegner = [os.path.abspath(x) for x in a.liga_gegner]
     champion = os.path.join(champ_ordner, 'champ_00.json')
     shutil.copyfile(a.start_modell, champion)
+    if a.breite:
+        breiten = tuple(int(x) for x in a.breite.split(','))
+        netz = MLP.aus_json(champion)
+        if tuple(netz.groessen[1:-1]) != breiten:
+            with open(champion, encoding='utf-8') as f:
+                meta = json.load(f).get('meta', {})
+            meta['verbreitert_von'] = list(netz.groessen)
+            netz.verbreitert(breiten, seed=1).exportiere_json(champion, meta=meta)
     ausbeuter = [os.path.abspath(x) for x in a.ausbeuter]
     for x in ausbeuter + liga_gegner:
         if not os.path.exists(x):
             sys.exit(f'Modell nicht gefunden: {x}')
     lr, fehlschlaege, n_champ = a.lr, 0, 0
     csv_pfad = os.path.join(ordner, 'zyklus.csv')
-    log(f'Zyklus-Lauf {a.name}: Start {a.start_modell}, {len(ausbeuter)} Ausbeuter, Ende spaetestens {ende:%H:%M}')
+    log(f'Zyklus-Lauf {a.name}: Start {a.start_modell} (Netz {MLP.aus_json(champion).groessen}), {len(ausbeuter)} Ausbeuter, '
+        f'Ende spaetestens {ende:%H:%M}')
 
     def phase(unter, minuten, extra):
         """Ein train_nacht.py-Lauf als Unterordner; liefert den Pfad zu bestes.json oder None."""
@@ -147,7 +161,8 @@ def main():
             a_pfad = phase(f'a{z:02d}', a.ausbeuter_minuten,
                            ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', '2',
                             '--liga', 'regel:0,stufe1:1,generationen:0', '--lr', str(a.lr_ausbeuter),
-                            '--bewerte-minuten', str(max(1, a.ausbeuter_minuten / 3)), '--bewertungs-spiele', '200',
+                            '--bewerte-minuten', str(max(1, a.ausbeuter_minuten / 3)),
+                            '--bewertungs-spiele', str(a.phasen_spiele),
                             '--generation-minuten', '9999'])
             if a_pfad:
                 q, pm = messe(a_pfad, champion, 2, seed=9000 + 10 * z)
@@ -188,7 +203,8 @@ def main():
                            ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', a.spieler,
                             '--modell-spieler', ','.join(map(str, spielerzahlen)),
                             '--liga', liga_text, '--lr', str(lr), '--generation-minuten', str(max(1, minuten / 4)),
-                            '--bewerte-minuten', str(max(1, minuten / 3)), '--bewertungs-spiele', '200'])
+                            '--bewerte-minuten', str(max(1, minuten / a.haupt_bewertungen)),
+                            '--bewertungs-spiele', str(a.phasen_spiele)])
 
             # ---- C: Pruefung mit frischen Partien
             if not h_pfad:

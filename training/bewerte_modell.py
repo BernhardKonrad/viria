@@ -16,24 +16,32 @@ from viria_env import MehrereProzesse
 
 
 def miss(netz, n, spiele=300, gegner='regel', variante='original', prozesse=4, seed=777, abbruch_datei=None):
-    """Siegquote des Netzes (ein ausgeloster Sitz, gierig) gegen n-1 Gegner. -> (quote, 95%-Halbbreite, mittlere Runden)"""
+    """Siegquote des Netzes (ein ausgeloster Sitz, gierig) gegen n-1 Gegner. -> (quote, 95%-Halbbreite, mittlere Runden)
+
+    Unverzerrt (seit 03.12.2026): jede parallele Partie-Bahn spielt genau k Partien, gezaehlt werden genau diese.
+    Frueher zaehlten die ersten `spiele` fertigen Partien aller Bahnen; kurze Partien waren dadurch ueberrepraesentiert.
+    Es werden mindestens `spiele` Partien (auf ein Vielfaches der Bahnen aufgerundet)."""
     stufe = 1 if netz.groessen[-1] == 42 else 2
-    env = MehrereProzesse(prozesse, max(1, min(32, spiele // prozesse)), spieler=n, seed=seed + n,
+    k = max(1, math.ceil(spiele / (prozesse * 32)))           # Partien je Bahn
+    envs = max(1, math.ceil(spiele / (prozesse * k)))         # Bahnen je Prozess
+    env = MehrereProzesse(prozesse, envs, spieler=n, seed=seed + n,
                           lerner='zufall1', stufe=stufe, gegner=gegner, variante=variante,
                           pool=[(gegner, 1)], abbruch_datei=abbruch_datei)   # Sitz ausgelost: der erste Platz hat einen Vorteil
     anfragen, _ = env.reset()
+    gezaehlt = [0] * (prozesse * envs)
     siege, runden = 0, []
-    while len(runden) < spiele:
+    while min(gezaehlt) < k:
         X = np.stack([q['obs'] for q in anfragen])
         M = np.stack([q['mask'] for q in anfragen])
         anfragen, beendet = env.step(maskiere(netz.forward(X), M).argmax(axis=1))
         for e in beendet:
-            if len(runden) < spiele:
+            if gezaehlt[e['env']] < k:
+                gezaehlt[e['env']] += 1
                 siege += e['winner'] in e['lerner']
                 runden.append(e['rounds'])
     env.close()
-    q = siege / spiele
-    return q, 1.96 * math.sqrt(q * (1 - q) / spiele), float(np.mean(runden))
+    q = siege / len(runden)
+    return q, 1.96 * math.sqrt(q * (1 - q) / len(runden)), float(np.mean(runden))
 
 
 def main():

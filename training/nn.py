@@ -142,6 +142,36 @@ class MLP:
         neu.v = [np.zeros_like(p) for p in neu.W + neu.b]
         return neu
 
+    def verbreitert(self, breiten, seed=0):
+        """Netz mit breiteren versteckten Schichten, das sich anfangs GENAU wie dieses verhaelt (Net2Net-artig).
+
+        breiten: neue Breite je versteckter Schicht (>= alte), z.B. (512, 512).
+        Neue Neuronen bekommen zufaellige Eingangsgewichte (He), aber Ausgangsgewichte 0: sie rechnen mit,
+        aendern die Q-Werte aber erst, wenn das Training ihre Ausgaenge von 0 wegbewegt.
+        """
+        g = list(self.groessen)
+        alt_breiten = g[1:-1]
+        if len(breiten) != len(alt_breiten) or any(n < a for n, a in zip(breiten, alt_breiten)):
+            raise ValueError(f'breiten {breiten} passt nicht zu {alt_breiten}')
+        rng = np.random.default_rng(seed)
+        neu_g = (g[0], *breiten, g[-1])
+        neu = MLP(neu_g, lr=self.lr, seed=seed)
+        for i, (W, b) in enumerate(zip(self.W, self.b)):
+            n_in, n_out = neu_g[i], neu_g[i + 1]
+            a_in, a_out = W.shape
+            letzte = i == len(self.W) - 1
+            Wn = np.zeros((n_in, n_out), np.float32)
+            Wn[:a_in, :a_out] = W                                            # alte Verbindungen
+            if not letzte:                                                   # neue Neuronen: Eingaenge zufaellig
+                Wn[:, a_out:] = rng.normal(0, np.sqrt(2.0 / n_in), (n_in, n_out - a_out))
+            # Zeilen a_in: (Ausgaenge neuer Neuronen in alte Neuronen bzw. Aktionen) bleiben 0
+            bn = np.zeros(n_out, np.float32)
+            bn[:a_out] = b
+            neu.W[i], neu.b[i] = Wn, bn
+        neu.m = [np.zeros_like(p) for p in neu.W + neu.b]
+        neu.v = [np.zeros_like(p) for p in neu.W + neu.b]
+        return neu
+
     def exportiere_json(self, pfad, meta=None):
         """Gewichte fuer den Browser (src/engine/rl.ts, MLPWeights)."""
         daten = {
