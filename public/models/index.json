@@ -2,7 +2,7 @@
   "minimal": [{ "datei": "minimal.json", "stufe": "Hard", "name": "Neural · stage 1" }],
   "basis2011": [{ "datei": "basis2011.json", "stufe": "Hard", "name": "Neural · stage 1" }],
   "original": [
-    { "datei": "original-stufe1.json", "stufe": "Medium", "name": "Neural · stage 1" },
-    { "datei": "original.json", "stufe": "Hard", "name": "Neural · stage 2 (league)" }
+    { "datei": "original-liga.json", "stufe": "Medium", "name": "Neural · stage 2 (league)" },
+    { "datei": "original.json", "stufe": "Hard", "name": "Neural · stage 2 (league cycle)" }
   ]
 }
