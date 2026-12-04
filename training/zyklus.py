@@ -82,6 +82,13 @@ def main():
     p.add_argument('--prozesse', type=int, default=4)
     p.add_argument('--envs', type=int, default=32)
     p.add_argument('--reserve-minuten', type=float, default=30)
+    # Partien-Budgets (A/B-Tests, z.B. Architektur): Kaggle-Rechner sind unterschiedlich schnell (04.12.2026).
+    # Mit Budget endet jede Phase nach festen Partien statt nach Minuten; --stunden ist nur noch die Obergrenze.
+    p.add_argument('--ausbeuter-spiele', type=int, default=0, help='Ausbeuter-Phase nach so vielen Partien beenden (0 = nach Minuten)')
+    p.add_argument('--haupt-spiele', type=int, default=0, help='Hauptphase nach so vielen Partien beenden (0 = nach Minuten)')
+    p.add_argument('--zyklen', type=int, default=0, help='hoechstens so viele Zyklen (0 = bis die Zeit um ist)')
+    p.add_argument('--n-schritte', type=int, default=1, help='n-step-Ziel in allen Phasen (siehe train_nacht.py)')
+    p.add_argument('--backend', choices=['numpy', 'torch'], default='numpy', help='Lernen in den Phasen (torch = GPU)')
     p.add_argument('--ohne-app-export', action='store_true', help='(ohne Wirkung, fuer kaggle_start.py)')
     a = p.parse_args()
 
@@ -114,13 +121,23 @@ def main():
     log(f'Zyklus-Lauf {a.name}: Start {a.start_modell} (Netz {MLP.aus_json(champion).groessen}), {len(ausbeuter)} Ausbeuter, '
         f'Ende spaetestens {ende:%H:%M}')
 
+    def partien(unter):
+        """Partien, die eine Phase gespielt hat (letzte Zeile ihrer verlauf.csv)."""
+        try:
+            with open(os.path.join(ordner, unter, 'verlauf.csv'), encoding='utf-8') as f:
+                zeilen = [z.split() for z in f if z.strip()]
+            return int(zeilen[-1][zeilen[0].index('spiele')])
+        except (OSError, ValueError, IndexError):
+            return 0
+
     def phase(unter, minuten, extra):
         """Ein train_nacht.py-Lauf als Unterordner; liefert den Pfad zu bestes.json oder None."""
         name = f'{a.name}/{unter}'
         befehl = [sys.executable, '-u', os.path.join(HIER, 'train_nacht.py'), '--name', name,
                   '--stunden', f'{minuten / 60:.3f}', '--stufe', str(a.stufe), '--variante', a.variante,
                   '--prozesse', str(a.prozesse), '--envs', str(a.envs), '--neu',
-                  '--lerner', 'zufall1', '--eps-start', '0.05', '--eps-spiele', '1', '--ohne-regel-bewertung', *extra]
+                  '--lerner', 'zufall1', '--eps-start', '0.05', '--eps-spiele', '1', '--ohne-regel-bewertung', '--n-schritte', str(a.n_schritte),
+                  '--backend', a.backend, *extra]
         log(f'Phase {unter}: {minuten:.0f} min  ' + ' '.join(extra))
         r = subprocess.run(befehl, cwd=HIER)
         ziel = os.path.join(ordner, unter, 'bestes.json')
@@ -152,23 +169,38 @@ def main():
 
     champion_veroeffentlichen()
     wach_bleiben(True)
+    if a.ausbeuter_spiele or a.haupt_spiele:
+        log(f'Partien-Budgets: Ausbeuter {a.ausbeuter_spiele or "nach Minuten"}, Hauptphase {a.haupt_spiele or "nach Minuten"}'
+            + (f', hoechstens {a.zyklen} Zyklen' if a.zyklen else ''))
     z = 0
     try:
         while True:
             z += 1
+            if a.zyklen and z > a.zyklen:
+                log(f'{a.zyklen} Zyklen fertig')
+                break
             rest = ende - datetime.now() - reserve
+            # mit Budget: die Minuten-Optionen dienen nur als Schaetzung, ob noch ein Zyklus passt
             if rest < timedelta(minutes=a.ausbeuter_minuten + min_haupt):
                 log('Zu wenig Zeit fuer einen weiteren Zyklus')
                 break
             zeile = dict(zyklus=z, start=f'{datetime.now():%H:%M}', champion=n_champ, lr=lr)
 
             # ---- A: Ausbeuter gegen den Champion
-            a_pfad = phase(f'a{z:02d}', a.ausbeuter_minuten,
+            if a.ausbeuter_spiele:
+                a_minuten = rest.total_seconds() / 60 - min_haupt          # Obergrenze; endet nach den Partien
+                a_takt = ['--max-spiele', str(a.ausbeuter_spiele),
+                          '--bewerte-alle-spiele', str(max(1, a.ausbeuter_spiele // 3))]
+            else:
+                a_minuten, a_takt = a.ausbeuter_minuten, ['--bewerte-minuten', str(max(1, a.ausbeuter_minuten / 3))]
+            a_pfad = phase(f'a{z:02d}', a_minuten,
                            ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', '2',
-                            '--liga', 'regel:0,stufe1:1,generationen:0', '--lr', str(a.lr_ausbeuter),
-                            '--bewerte-minuten', str(max(1, a.ausbeuter_minuten / 3)),
+                            '--liga', 'regel:0,stufe1:1,generationen:0', '--lr', str(a.lr_ausbeuter), *a_takt,
                             '--bewertungs-spiele', str(a.phasen_spiele),
                             '--generation-minuten', '9999'])
+            zeile['spiele_a'] = partien(f'a{z:02d}')
+            if a.ausbeuter_spiele and zeile['spiele_a'] < a.ausbeuter_spiele:
+                log(f'Zyklus {z}: Ausbeuter-Phase vor dem Budget beendet ({zeile["spiele_a"]} von {a.ausbeuter_spiele} Partien)')
             if a_pfad:
                 q, pm = messe(a_pfad, champion, 2, seed=9000 + 10 * z)
                 zeile.update(ausnutzbarkeit=round(q, 3), ausnutzbarkeit_pm=round(pm, 3))
@@ -183,7 +215,7 @@ def main():
 
             # ---- B: Hauptphase gegen die Liga
             rest = ende - datetime.now() - reserve
-            minuten = min(a.haupt_minuten, rest.total_seconds() / 60)
+            minuten = rest.total_seconds() / 60 if a.haupt_spiele else min(a.haupt_minuten, rest.total_seconds() / 60)
             if minuten < min_haupt:
                 log('Zu wenig Zeit fuer eine Hauptphase')
                 break
@@ -204,17 +236,30 @@ def main():
             else:
                 liga['generationen'] += 0.3 if frueher else 0.4
             liga_text = ','.join(f'{k}:{v:.4f}' for k, v in liga.items())
+            if a.haupt_spiele:
+                h_takt = ['--max-spiele', str(a.haupt_spiele),
+                          '--generation-spiele', str(max(1, a.haupt_spiele // 4)),
+                          '--bewerte-alle-spiele', str(max(1, a.haupt_spiele // a.haupt_bewertungen))]
+            else:
+                h_takt = ['--generation-minuten', str(max(1, minuten / 4)),
+                          '--bewerte-minuten', str(max(1, minuten / a.haupt_bewertungen))]
             h_pfad = phase(f'h{z:02d}', minuten,
                            ['--start-modell', champion, '--vergleichs-modell', champion, '--spieler', a.spieler,
                             '--modell-spieler', ','.join(map(str, spielerzahlen)),
-                            '--liga', liga_text, '--lr', str(lr), '--generation-minuten', str(max(1, minuten / 4)),
-                            '--bewerte-minuten', str(max(1, minuten / a.haupt_bewertungen)),
+                            '--liga', liga_text, '--lr', str(lr), *h_takt,
                             '--bewertungs-spiele', str(a.phasen_spiele)])
+            zeile['spiele_h'] = partien(f'h{z:02d}')
+            if a.haupt_spiele and zeile['spiele_h'] < a.haupt_spiele:
+                # unvollstaendige Hauptphase waere mit anderen Laeufen nicht vergleichbar -> nicht pruefen
+                log(f'Zyklus {z}: Hauptphase vor dem Budget beendet ({zeile["spiele_h"]} von {a.haupt_spiele} Partien) '
+                    f'-> keine Pruefung, Lauf endet')
+                zeile['entscheidung'] = 'unvollstaendig'
+                h_pfad = None
 
             # ---- C: Pruefung mit frischen Partien
             if not h_pfad:
                 fehlschlaege += 1
-                zeile.update(entscheidung='Fehler')
+                zeile.setdefault('entscheidung', 'Fehler')
             else:
                 ergebnisse = {}
                 for n in spielerzahlen:
@@ -252,7 +297,7 @@ def main():
                     + f', gesamt z={zwert:.2f} -> {zeile["entscheidung"]}')
 
             neu = not os.path.exists(csv_pfad)
-            felder = ['zyklus', 'start', 'champion', 'lr', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', *[f'vs_champion_{n}sp' for n in spielerzahlen],
+            felder = ['zyklus', 'start', 'champion', 'lr', 'spiele_a', 'spiele_h', 'ausnutzbarkeit', 'ausnutzbarkeit_pm', *[f'vs_champion_{n}sp' for n in spielerzahlen],
                       *[f'{w}_vs_{os.path.basename(g)[:-5]}_{n}sp' for g in liga_gegner for n in spielerzahlen
                         for w in ('kandidat', 'champion')], 'z', 'neuester_ausbeuter_vs_kandidat', 'entscheidung']
             with open(csv_pfad, 'a', newline='', encoding='utf-8') as f:
@@ -260,6 +305,8 @@ def main():
                 if neu:
                     w.writeheader()
                 w.writerow({k: str(v).replace(' ', '_') for k, v in zeile.items()})
+            if zeile.get('entscheidung') == 'unvollstaendig':
+                break
             if fehlschlaege >= a.geduld:
                 log(f'Kein Fortschritt in {fehlschlaege} Zyklen in Folge -> Lauf endet vorzeitig')
                 break

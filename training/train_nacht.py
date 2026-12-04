@@ -25,8 +25,9 @@ from datetime import datetime, timedelta
 import numpy as np
 
 from nn import MLP
-from replay import ReplayBuffer
+from replay import NSchritte, ReplayBuffer
 from train_dqn import berechne_ziel, maskiere
+from tempo_bench import cpu_name
 from viria_env import MehrereProzesse
 
 HIER = os.path.dirname(os.path.abspath(__file__))
@@ -88,12 +89,24 @@ def bewerte(online, prozesse, spiele, spieler, seed, stufe=1, gegner='regel', va
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--stunden', type=float, default=8.0, help='Laufzeit (Standard 8 h)')
+    p.add_argument('--max-spiele', type=int, default=0,
+                   help='A/B-Tests: nach so vielen Partien enden (0 = nur Zeitlimit). Kaggle-Rechner sind '
+                        'unterschiedlich schnell; bei gleicher Partienzahl haben alle Laeufe gleich viel gelernt')
+    p.add_argument('--bewerte-alle-spiele', type=int, default=0,
+                   help='alle N Partien messen statt alle --bewerte-minuten (fuer faire A/B-Vergleiche)')
+    p.add_argument('--generation-spiele', type=int, default=0,
+                   help='alle N Partien eine Generation einfrieren statt alle --generation-minuten')
     p.add_argument('--name', default='nacht', help='Ordner unter training/ergebnisse/')
     p.add_argument('--prozesse', type=int, default=4, help='parallele Node-Prozesse (CPU-Kerne)')
     p.add_argument('--envs', type=int, default=32, help='Partien pro Prozess gleichzeitig')
     p.add_argument('--schichten', default='256,256', help='versteckte Schichten')
     p.add_argument('--lr', type=float, default=3e-4)
     p.add_argument('--gamma', type=float, default=0.99)
+    p.add_argument('--backend', choices=['numpy', 'torch'], default='numpy',
+                   help='torch = Lernen mit PyTorch (GPU, falls vorhanden; siehe nn_torch.py)')
+    p.add_argument('--geraet', default='auto', help='nur mit --backend torch: auto, cuda oder cpu')
+    p.add_argument('--n-schritte', type=int, default=1,
+                   help='n-step-Ziel: Belohnungen der naechsten n eigenen Zuege, dann Q-Schaetzung (1 = wie bisher)')
     p.add_argument('--batch', type=int, default=256)
     p.add_argument('--schritte-pro-zug', type=int, default=2, help='Gradientenschritte je Umgebungsschritt')
     p.add_argument('--sync-alle', type=int, default=2000, help='Target-Netz alle N Gradientenschritte')
@@ -167,6 +180,19 @@ def main():
             log('Neuer Lauf')
         target = MLP(groessen, seed=a.seed)
         target.kopiere_von(online)
+    ziel = berechne_ziel
+    if a.backend == 'torch':
+        try:
+            import nn_torch
+        except ImportError as fehler:
+            log(f'PyTorch nicht verfuegbar ({fehler}) - lerne mit numpy')
+            a.backend = 'numpy'
+    if a.backend == 'torch':
+        online = nn_torch.TorchMLP.von(online, lr=a.lr, geraet=a.geraet)
+        target = nn_torch.TorchMLP.von(target, geraet=a.geraet)
+        ziel = nn_torch.berechne_ziel
+        log(f'PyTorch {nn_torch.torch.__version__} auf {online.geraet}'
+            + (f' ({nn_torch.torch.cuda.get_device_name(0)})' if online.geraet.type == 'cuda' else ''))
     log(f'Netz {groessen}, {a.prozesse} Prozesse x {a.envs} Partien, Ende spaetestens {ende:%H:%M}')
 
     # ---- Liga: eingefrorene Generationen als Gegner (nur bei --lerner zufall1)
@@ -204,7 +230,8 @@ def main():
 
     puffer = ReplayBuffer(a.puffer, obs_dim, n_akt, seed=a.seed)
     rng = np.random.default_rng(a.seed + stand['spiele'])
-    offen = {}
+    n_schritte = NSchritte(puffer, a.n_schritte, a.gamma)     # n-step-Ziele je Sitz, siehe replay.py
+    gamma_n = n_schritte.gamma_n
     leer_obs, leer_mask = np.zeros(obs_dim, np.float32), np.ones(n_akt, bool)
     phi = lambda q: a.shaping * q['vp'] / q['target']
     aufwaermen = 20_000
@@ -214,8 +241,9 @@ def main():
     t_start, t_bewertung = time.time(), time.time()
     # Zeitmessung (wohin geht die Rechenzeit?): Sekunden je Teil seit der letzten Zeile in verlauf.csv
     uhr = dict(wahl=0.0, lernen=0.0, schleife=0.0, spiele=0, schritte=0, warten=0.0, json=0.0)
-    log(f'Rechner: {os.cpu_count()} CPU-Kerne, numpy-Threads {os.environ.get("OMP_NUM_THREADS", "frei")}, '
-        f'{a.prozesse} Spielprozesse x {a.envs} Partien, {a.schritte_pro_zug} Lernschritte je Zug')
+    log(f'Rechner: {cpu_name()}, {os.cpu_count()} CPU-Kerne, numpy-Threads {os.environ.get("OMP_NUM_THREADS", "frei")}, '
+        f'{a.prozesse} Spielprozesse x {a.envs} Partien, {a.schritte_pro_zug} Lernschritte je Zug, '
+        f'n-step {a.n_schritte}')
     sek0, verluste, treffer = stand['sekunden'], [], []
     wach_bleiben(True)
 
@@ -241,17 +269,20 @@ def main():
                 w_regel = a.lehrer_gewicht * max(lehrer_anteil(), a.lehrer_rest) if a.lehrer_spiele > 0 else 0.0
                 w_netz = a.lehrer_gewicht * max(netz_lehrer_anteil(), a.lehrer_rest) if a.lehrer_modell else 0.0
                 gewicht = np.where(AK == 1, w_regel, np.where(AK == 2, w_netz, 0.0)).astype(np.float32)
-                verluste.append(online.trainiere_mit_marge(S, A, berechne_ziel(online, target, R, S2, M2, D, a.gamma),
+                verluste.append(online.trainiere_mit_marge(S, A, ziel(online, target, R, S2, M2, D, gamma_n),
                                                            AE, MS, gewicht=gewicht))
             else:
                 S, A, R, S2, M2, D = puffer.sample(a.batch)
-                verluste.append(online.trainiere_aktionen(S, A, berechne_ziel(online, target, R, S2, M2, D, a.gamma)))
+                verluste.append(online.trainiere_aktionen(S, A, ziel(online, target, R, S2, M2, D, gamma_n)))
             stand['gradschritte'] += 1
             if stand['gradschritte'] % a.sync_alle == 0:
                 target.kopiere_von(online)
 
+    letzte_bewertung = [-1]       # Partienzahl der letzten Messung (keine doppelte Messung am Ende)
+
     def bewertung():
         nonlocal t_bewertung
+        letzte_bewertung[0] = stand['spiele']
         stand['sekunden'] = sek0 + time.time() - t_start
         ergebnis = {}
         for n in ([] if a.ohne_regel_bewertung else spielerzahlen):
@@ -306,7 +337,15 @@ def main():
 
     eps = 1.0
     try:
-        while datetime.now() < ende and not stopp['jetzt']:
+        # Partien-Takt (A/B-Tests): naechste Messung / Generation bei festen Partienzahlen, unabhaengig vom Rechner
+        def naechste(alle):
+            return (stand['spiele'] // alle + 1) * alle if alle else None
+        n_bewertung, n_generation = naechste(a.bewerte_alle_spiele), naechste(a.generation_spiele)
+        if a.max_spiele:
+            log(f'Partienbudget: Ende bei {a.max_spiele} Partien'
+                + (f', Messung alle {a.bewerte_alle_spiele}' if a.bewerte_alle_spiele else '')
+                + (f', Generation alle {a.generation_spiele}' if a.generation_spiele else ''))
+        while datetime.now() < ende and not stopp['jetzt'] and not (a.max_spiele and stand['spiele'] >= a.max_spiele):
             t_schleife = time.perf_counter()
             eps = max(a.eps_ende, a.eps_start - (a.eps_start - a.eps_ende) * stand['spiele'] / a.eps_spiele)
             X = np.stack([q['obs'] for q in anfragen])
@@ -324,11 +363,8 @@ def main():
                     if q.get('neu') and q.get('lehrer', -1) >= 0 and rng.random() < beta:
                         aktionen[k] = int(q['lehrer'])
             for q, akt in zip(anfragen, aktionen):
-                key = (q['env'], q['pid'])
-                if key in offen:
-                    s0, a0, phi0, ae0, m0, ak0 = offen[key]
-                    puffer.add(s0, a0, a.gamma * phi(q) - phi0, q['obs'], q['mask'], False, ae0, m0, ak0)
-                offen[key] = (q['obs'], akt, phi(q), q.get('lehrer', -1), q['mask'], q.get('lehrerArt', 0))
+                n_schritte.zug((q['env'], q['pid']), q['obs'], q['mask'], phi(q), akt,
+                               q.get('lehrer', -1), q.get('lehrerArt', 0))
             env.step_senden(aktionen)
             t_lern = time.perf_counter()
             uhr['wahl'] += t_lern - t_schleife              # Zugwahl inkl. Puffer fuellen
@@ -338,19 +374,32 @@ def main():
             for e in beendet:
                 stand['spiele'] += 1
                 for pid in range(e['players']):
-                    key = (e['env'], pid)
-                    if key in offen:
-                        s0, a0, phi0, ae0, m0, ak0 = offen.pop(key)
-                        puffer.add(s0, a0, e['rewards'][pid] - phi0, leer_obs, leer_mask, True, ae0, m0, ak0)
+                    n_schritte.ende((e['env'], pid), e['rewards'][pid], leer_obs, leer_mask)
                 runden_training.append(e['rounds'])
             uhr['schleife'] += time.perf_counter() - t_schleife
-            if time.time() - t_bewertung > a.bewerte_minuten * 60:
+            if n_bewertung is not None:
+                if stand['spiele'] >= n_bewertung:
+                    n_bewertung = naechste(a.bewerte_alle_spiele)
+                    bewertung()
+            elif time.time() - t_bewertung > a.bewerte_minuten * 60:
                 bewertung()
-            if a.lerner == 'zufall1' and time.time() - t_generation > a.generation_minuten * 60:
-                t_generation = time.time()
-                generation_einfrieren()
-        log('Zeit abgelaufen' if not stopp['jetzt'] else 'Abbruch mit Strg+C – speichere')
-        bewertung()
+            if a.lerner == 'zufall1':
+                if n_generation is not None:
+                    if stand['spiele'] >= n_generation:
+                        n_generation = naechste(a.generation_spiele)
+                        generation_einfrieren()
+                elif time.time() - t_generation > a.generation_minuten * 60:
+                    t_generation = time.time()
+                    generation_einfrieren()
+        if stopp['jetzt']:
+            log('Abbruch mit Strg+C – speichere')
+        elif a.max_spiele and stand['spiele'] >= a.max_spiele:
+            log(f'Partienbudget erreicht ({stand["spiele"]} Partien)')
+        else:
+            log('Zeit abgelaufen' + (f' VOR dem Partienbudget ({stand["spiele"]} von {a.max_spiele}) – '
+                                     'fuer A/B-Vergleiche --stunden erhoehen' if a.max_spiele else ''))
+        if stand['spiele'] != letzte_bewertung[0]:
+            bewertung()
     finally:
         env.close()
         wach_bleiben(False)

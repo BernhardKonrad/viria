@@ -101,6 +101,8 @@ def starten(a):
         # 2) Kernel (Script), der kaggle_start.py aufruft
         extra = ['--name', a.name, '--stufe', str(a.stufe), '--variante', a.variante]
         extra += getattr(a, 'weitere', [])   # alles Weitere geht unveraendert an train_nacht.py
+        if not a.numpy:
+            extra += ['--backend', 'torch']      # auf Kaggle Standard, mit und ohne GPU
         if a.start_modell:
             extra += ['--start-modell', 'start_modell.json', '--vergleichs-modell', 'start_modell.json']
         kd = os.path.join(tmp, 'kernel')
@@ -118,13 +120,17 @@ def starten(a):
         meta = {
             'id': f'{u}/{KERNEL}', 'title': f'Viria Training Run {a.name}', 'code_file': 'run.py',
             'language': 'python', 'kernel_type': 'script', 'is_private': True,
-            'enable_gpu': False, 'enable_tpu': False, 'enable_internet': True,
+            'enable_gpu': bool(a.gpu), 'enable_tpu': False, 'enable_internet': True,
             'dataset_sources': [f'{u}/{DATASET}'], 'competition_sources': [], 'kernel_sources': [],
         }
+        if a.gpu:
+            meta['machine_shape'] = 'NvidiaTeslaT4'
+            meta['docker_image'] = 'gcr.io/kaggle-gpu-images/python'   # sonst waehlt Kaggle das CPU-Image (benchgpu, 04.12.)
         with open(os.path.join(kd, 'kernel-metadata.json'), 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=1)
         print('Starte Kaggle-Lauf ...')
-        r = kaggle('kernels', 'push', '-p', kd)
+        # enable_gpu allein liefert eine CPU-Maschine (gpu1, 04.12.2026); die GPU muss beim Push angefordert werden
+        r = kaggle('kernels', 'push', '-p', kd, *(['--accelerator', 'NvidiaTeslaT4'] if a.gpu else []))
         print(r.stdout.strip())
     print(f'\nLaeuft. Status:  python training/kaggle/kaggle_lauf.py status\n'
           f'Im Browser:      https://www.kaggle.com/code/{u}/{KERNEL}')
@@ -198,6 +204,10 @@ if __name__ == '__main__':
     s.add_argument('--start-modell', help='Modell-JSON als Startpunkt und Vergleich (Stufe 2: das Stufe-1-Netz)')
     s.add_argument('--zusatz', nargs='*', default=[], help='weitere Modelle fuers Paket (auf Kaggle unter modelle/<name>.json)')
     s.add_argument('--name', default='kaggle', help='Ergebnisordner auf Kaggle (z.B. kaggle2 fuer Stufe 2)')
+    s.add_argument('--gpu', action='store_true',
+                   help='Kaggle-GPU (T4) einschalten; GPU-Kontingent ~30 h/Woche')
+    s.add_argument('--numpy', action='store_true',
+                   help='mit numpy statt PyTorch lernen (PyTorch ist auf der Kaggle-CPU ~1,65x schneller, Messung 04.12.2026)')
     st = sp.add_parser('status')
     st.add_argument('--name', default='kaggle')
     lg = sp.add_parser('logs', help='Live-Protokoll (Messungen, Liga, Fehler) eines laufenden Laufs')
