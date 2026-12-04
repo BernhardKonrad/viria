@@ -266,8 +266,9 @@ export function isCoreDecision(s: GameState, pid: PlayerId, stufe: Stufe = 1): b
   return (st.t === 'phaseTurn' || st.t === 'transmission') && waitingOn(s).includes(pid);
 }
 
-export function legalMask(s: GameState, pid: PlayerId, stufe: Stufe = 1): Uint8Array {
-  const m = new Uint8Array(nActions(stufe));
+/** Action indices that can be legal in this decision (before checking the rules): the range of the
+ *  decision type, cards only if a card of that kind is in hand. Ascending order. */
+function kandidaten(s: GameState, pid: PlayerId, stufe: Stufe): number[] {
   const st = s.step;
   let range: [number, number][] = [];
   const KARTEN: [number, number] = [42, 84];
@@ -287,15 +288,35 @@ export function legalMask(s: GameState, pid: PlayerId, stufe: Stufe = 1): Uint8A
     else if (st.t === 'chooseTransitionNumber') range = [[100, 119]];
   }
   const hand = new Set(s.players[pid].hand.map((c) => c.kind));
+  const out: number[] = [];
   for (const [a, b] of range) {
     for (let i = a; i <= b; i++) {
       if (i >= 42 && i <= 84 && !hand.has((EXT[i - 42] as { kind: CardKind }).kind)) continue; // fast skip
-      const act = toAction(s, pid, i);
-      if (act && canApply(s, pid, act)) m[i] = 1;
+      out.push(i);
     }
   }
-  if (!m.some((x) => x)) throw new Error(`no legal action in ${st.t} (stage ${stufe})`);
+  return out;
+}
+
+const istErlaubt = (s: GameState, pid: PlayerId, i: number) => {
+  const act = toAction(s, pid, i);
+  return act !== null && canApply(s, pid, act);
+};
+
+export function legalMask(s: GameState, pid: PlayerId, stufe: Stufe = 1): Uint8Array {
+  const m = new Uint8Array(nActions(stufe));
+  for (const i of kandidaten(s, pid, stufe)) if (istErlaubt(s, pid, i)) m[i] = 1;
+  if (!m.some((x) => x)) throw new Error(`no legal action in ${s.step.t} (stage ${stufe})`);
   return m;
+}
+
+/** Index of the best legal action for Q-values q: the same as argmax over legalMask (ties -> lowest index),
+ *  but the rules are only checked for candidates in order of q until the first legal one. Every check
+ *  copies the whole game state, so this is several times faster than building the full mask. */
+export function besteErlaubte(s: GameState, pid: PlayerId, q: ArrayLike<number>, stufe: Stufe): number {
+  const k = kandidaten(s, pid, stufe).sort((a, b) => q[b] - q[a] || a - b);
+  for (const i of k) if (istErlaubt(s, pid, i)) return i;
+  throw new Error(`no legal action in ${s.step.t} (stage ${stufe})`);
 }
 
 // ---------------------------------------------------------------- observation
@@ -431,10 +452,7 @@ export function forward(w: MLPWeights, x: number[]): number[] {
 export function neuralAction(w: MLPWeights, s: GameState, pid: PlayerId): Action {
   const stufe = stufeOf(w);
   const q = forward(w, observe(s, pid, stufe));
-  const mask = legalMask(s, pid, stufe);
-  let best = -1;
-  for (let i = 0; i < mask.length; i++) if (mask[i] && (best < 0 || q[i] > q[best])) best = i;
-  return toAction(s, pid, best)!;
+  return toAction(s, pid, besteErlaubte(s, pid, q, stufe))!;
 }
 
 /**

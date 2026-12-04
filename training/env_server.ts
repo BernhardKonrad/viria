@@ -93,6 +93,21 @@ function freshGame(): Env {
   return { s, seed, pid: -1, sitze, rec: { ...neueAufzeichnung(start, namen), app: 'Viria training' } };
 }
 
+// Zeitmessung (04.12.2026): wofuer braucht Node seine Zeit? Alle 120 s eine Zeile auf stderr (steht im Kaggle-Log).
+const uhr = { netz: 0, regelbot: 0, regeln: 0, anfragen: 0, json_aus: 0, json_ein: 0, netzZuege: 0, regelZuege: 0 };
+let uhrStart = performance.now(), uhrBeschaeftigt = 0;
+function uhrBericht() {
+  const gesamt = performance.now() - uhrStart;
+  const pct = (x: number) => `${(100 * x / gesamt).toFixed(1)}%`;
+  console.error(`[node ${process.pid}] ${(gesamt / 1000).toFixed(0)} s: netz ${pct(uhr.netz)} (${uhr.netzZuege} Zuege, `
+    + `${(uhr.netz / Math.max(1, uhr.netzZuege)).toFixed(3)} ms/Zug), regelbot ${pct(uhr.regelbot)}, regeln ${pct(uhr.regeln)}, `
+    + `anfragen ${pct(uhr.anfragen)}, json_aus ${pct(uhr.json_aus)}, json_ein ${pct(uhr.json_ein)}, `
+    + `wartet_auf_python ${pct(gesamt - uhrBeschaeftigt)}`);
+  for (const k of Object.keys(uhr) as (keyof typeof uhr)[]) uhr[k] = 0;
+  uhrStart = performance.now(); uhrBeschaeftigt = 0;
+}
+setInterval(uhrBericht, 120_000).unref();
+
 function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
 
 /** Move of a non-learner seat. A saved network decides what its own stage covers, the rule bot the rest. */
@@ -119,7 +134,9 @@ interface Ended {
 function advance(i: number, ended: Ended[]) {
   let e = envs[i];
   for (let guard = 0; ; guard++) {
+    let t0 = performance.now();
     const d = nextDecision(e.s, rnd, cfg.stufe);
+    uhr.regeln += performance.now() - t0;
     const zuLang = e.s.round > MAX_RUNDEN;
     if (d.kind === 'over' || zuLang || guard > MAX_DECISIONS) {
       if (d.kind !== 'over' && !zuLang) {   // a game in which the opponents never hand over to the learner: report it
@@ -145,8 +162,14 @@ function advance(i: number, ended: Ended[]) {
     }
     const sitz = d.kind === 'core' ? e.sitze[d.pid] : null;
     if (sitz === 'lerner') { e.pid = d.pid; return; }
+    t0 = performance.now();
     const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid, sitz as Politik);
+    const t1 = performance.now();
+    if (d.kind !== 'auto') {
+      if ((sitz as Politik).netz) { uhr.netz += t1 - t0; uhr.netzZuege++; } else { uhr.regelbot += t1 - t0; uhr.regelZuege++; }
+    }
     e.s = applyAction(e.s, d.pid, action);
+    uhr.regeln += performance.now() - t1;
     e.rec.zuege.push({ pid: d.pid, action });
     trim(e.s);
   }
@@ -214,12 +237,18 @@ function requests() {
   });
 }
 
-function send(o: unknown) { process.stdout.write(JSON.stringify(o) + '\n'); }
+function send(o: unknown) {
+  const t0 = performance.now();
+  process.stdout.write(JSON.stringify(o) + '\n');
+  uhr.json_aus += performance.now() - t0;
+}
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
+  const tStart = performance.now();
   try {
     const msg = JSON.parse(line.replace(/^﻿/, ''));
+    uhr.json_ein += performance.now() - tStart;
     if (msg.cmd === 'init') {
       cfg = { envs: 32, players: 3, targetVP: 8, seed: 1, learners: 'all', stufe: 1, gegner: 'regel', variante: 'original', lehrer: false, ...msg };
       lehrerNetz = cfg.lehrerModell ? ladeNetz(cfg.lehrerModell) : null;
@@ -242,7 +271,10 @@ rl.on('line', (line) => {
         trim(e.s);
         advance(i, ended);
       });
-      send({ requests: requests(), ended });
+      const tA = performance.now();
+      const anfragen = requests();
+      uhr.anfragen += performance.now() - tA;
+      send({ requests: anfragen, ended });
     } else if (msg.cmd === 'pool') {
       cfg.pool = msg.pool;
       // Speicher: Netze, die nicht mehr im Pool sind (und kein Lehrer), aus dem Cache werfen.
@@ -256,4 +288,5 @@ rl.on('line', (line) => {
   } catch (err) {
     send({ error: String((err as Error).stack ?? err) });
   }
+  uhrBeschaeftigt += performance.now() - tStart;
 });
