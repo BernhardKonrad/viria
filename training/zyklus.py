@@ -12,7 +12,9 @@ Ein Zyklus (Phasen sind normale train_nacht.py-Laeufe in Unterordnern von ergebn
   C  Pruefung mit frischen Partien: Kandidat gegen Champion fuer jede Spielerzahl (--spieler); dazu Kandidat gegen
      jeden --liga-gegner, verglichen mit dem, was der Champion gegen ihn erreicht.
      Uebernommen wird nur, wenn er insgesamt signifikant besser ist (kombiniertes z > --z-schwelle, einseitig)
-     UND in keiner Einzelpruefung signifikant schlechter (z < -z-schwelle), siehe pruefung().
+     UND in keiner Einzelpruefung deutlich schlechter (z < -einzel-schwelle), siehe pruefung().
+     Seit 04.12.2026 ist die Einzelschwelle 2.33 statt 1.64: bei 9 Einzeltests scheiterte sonst auch ein gleich
+     guter Kandidat in rund 37 % der Faelle (mit 2.33: rund 9 %).
      Sonst: zurueck zum Champion, Lernrate halbieren. Nach --geduld Fehlschlaegen in Folge endet der Lauf
      regulaer (spart Rechenzeit; Kaggle speichert dann trotzdem alles).
 
@@ -37,7 +39,7 @@ from train_nacht import Protokoll, wach_bleiben
 HIER = os.path.dirname(os.path.abspath(__file__))
 
 
-def pruefung(quoten, spiele, schwelle, vergleiche=None):
+def pruefung(quoten, spiele, schwelle, vergleiche=None, einzel_schwelle=None):
     """quoten: {spielerzahl: Siegquote gegen den Champion}.
     vergleiche: {schluessel: (Quote des Kandidaten, Quote des Champions)} gegen denselben dritten Gegner.
     -> (angenommen, kombiniertes z, {spielerzahl oder schluessel: z})"""
@@ -46,7 +48,8 @@ def pruefung(quoten, spiele, schwelle, vergleiche=None):
         mitte = (neu + alt) / 2
         z[k] = (neu - alt) / math.sqrt(max(mitte * (1 - mitte), 1e-9) * 2 / spiele)
     gesamt = sum(z.values()) / math.sqrt(len(z))
-    return gesamt > schwelle and min(z.values()) > -schwelle, gesamt, z
+    einzel = schwelle if einzel_schwelle is None else einzel_schwelle
+    return gesamt > schwelle and min(z.values()) > -einzel, gesamt, z
 
 
 def main():
@@ -69,7 +72,9 @@ def main():
                    help='so oft wird in einer Hauptphase gemessen; der beste Stand wird Kandidat')
     p.add_argument('--phasen-spiele', type=int, default=300, help='Partien je Spielerzahl bei diesen Messungen')
     p.add_argument('--pruef-spiele', type=int, default=400, help='Partien je Pruefung (Kandidat gegen Champion)')
-    p.add_argument('--z-schwelle', type=float, default=1.64, help='1.64 = einseitig 95 %%')
+    p.add_argument('--z-schwelle', type=float, default=1.64, help='kombiniertes z: 1.64 = einseitig 95 %%')
+    p.add_argument('--einzel-schwelle', type=float, default=2.33,
+                   help='keine Einzelpruefung darf unter -diesem Wert liegen (2.33 = einseitig 99 %%)')
     p.add_argument('--geduld', type=int, default=2, help='so viele Fehlschlaege in Folge beenden den Lauf')
     p.add_argument('--spieler', default='2,3,4', help='Doppelte gewichten das Training, z.B. 2,3,4,4')
     p.add_argument('--stufe', type=int, default=2)
@@ -224,7 +229,7 @@ def main():
                         kurz = f'{os.path.basename(g)[:-5]}_{n}sp'
                         vergleiche[kurz] = (q, alt)
                         zeile[f'kandidat_vs_{kurz}'], zeile[f'champion_vs_{kurz}'] = round(q, 3), round(alt, 3)
-                angenommen, zwert, zs = pruefung(ergebnisse, a.pruef_spiele, a.z_schwelle, vergleiche)
+                angenommen, zwert, zs = pruefung(ergebnisse, a.pruef_spiele, a.z_schwelle, vergleiche, a.einzel_schwelle)
                 zeile['z'] = round(zwert, 2)
                 if ausbeuter:
                     q, _ = messe(ausbeuter[-1], h_pfad, 2, seed=8000 + 10 * z)

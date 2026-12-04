@@ -40,16 +40,21 @@ class VieleViria:
                                   text=True, encoding='utf-8', bufsize=1)
         self.obs_dim = self.n_aktionen = None
         self.aktions_namen = []
+        self.t_warten = self.t_json = 0.0     # Sekunden: auf Node gewartet / JSON gelesen und umgewandelt
 
     def _senden(self, o):
         self.p.stdin.write(json.dumps(o) + '\n')
         self.p.stdin.flush()
 
     def _lesen(self):
+        t0 = time.perf_counter()
         zeile = self.p.stdout.readline()
+        t1 = time.perf_counter()
+        self.t_warten += t1 - t0
         if not zeile:
             raise RuntimeError('env_server beendet')
         m = json.loads(zeile)
+        self.t_json += time.perf_counter() - t1
         if 'error' in m:
             raise RuntimeError(m['error'])
         return m
@@ -77,7 +82,11 @@ class VieleViria:
         self._senden(dict(cmd='step', actions=[int(a) for a in aktionen]))
 
     def step_empfangen(self):
-        return self._zerlege(self._lesen())
+        m = self._lesen()
+        t0 = time.perf_counter()
+        erg = self._zerlege(m)
+        self.t_json += time.perf_counter() - t0
+        return erg
 
     @staticmethod
     def pool_pfade(pool):
@@ -153,6 +162,10 @@ class MehrereProzesse:
     def step(self, aktionen):
         self.step_senden(aktionen)
         return self.step_empfangen()
+
+    def zeiten(self):
+        """(Sekunden auf Node gewartet, Sekunden JSON) seit Start, ueber alle Prozesse."""
+        return sum(t.t_warten for t in self.teile), sum(t.t_json for t in self.teile)
 
     def pool_setzen(self, pool):
         """Nur zwischen step_empfangen und step_senden aufrufen."""

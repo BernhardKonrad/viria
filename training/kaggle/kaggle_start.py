@@ -57,6 +57,8 @@ def main():
     p.add_argument('--name', default='kaggle')
     p.add_argument('--prozesse', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     p.add_argument('--skript', default='train_nacht.py', help='train_nacht.py oder zyklus.py')
+    p.add_argument('--blas-threads', type=int, default=1,
+                   help='Threads fuer numpy; 1 (Standard) ist auf Kaggle fast doppelt so schnell wie frei (Messung 04.12.2026), 0 = frei')
     a, weitere = p.parse_known_args()       # alles Unbekannte geht an train_nacht.py
     a.weitere = weitere
 
@@ -93,7 +95,11 @@ def main():
     print(f'Starte Training: {a.stunden} h, {a.prozesse} Prozesse, Ergebnisse in {ergebnisse}', flush=True)
     befehl = [sys.executable, '-u', a.skript, '--stunden', str(a.stunden), '--prozesse', str(a.prozesse),
               '--name', a.name, '--ohne-app-export', *a.weitere]
-    r = subprocess.run(befehl, cwd=arbeit)
+    umgebung = dict(os.environ)
+    if a.blas_threads:
+        for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+            umgebung[k] = str(a.blas_threads)
+    r = subprocess.run(befehl, cwd=arbeit, env=umgebung)
     if os.path.realpath(quelle) != os.path.realpath(ergebnisse):
         shutil.copytree(quelle, ergebnisse, dirs_exist_ok=True)
     print('\nFertig. Herunterladen: Output-Tab -> ergebnisse/' + a.name + '/ (bestes.json, verlauf.csv, log.txt, checkpoint.npz)')

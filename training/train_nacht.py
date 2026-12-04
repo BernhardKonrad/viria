@@ -212,6 +212,10 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stopp.update(jetzt=True))
     csv_pfad = os.path.join(ordner, 'verlauf.csv')
     t_start, t_bewertung = time.time(), time.time()
+    # Zeitmessung (wohin geht die Rechenzeit?): Sekunden je Teil seit der letzten Zeile in verlauf.csv
+    uhr = dict(wahl=0.0, lernen=0.0, schleife=0.0, spiele=0, schritte=0, warten=0.0, json=0.0)
+    log(f'Rechner: {os.cpu_count()} CPU-Kerne, numpy-Threads {os.environ.get("OMP_NUM_THREADS", "frei")}, '
+        f'{a.prozesse} Spielprozesse x {a.envs} Partien, {a.schritte_pro_zug} Lernschritte je Zug')
     sek0, verluste, treffer = stand['sekunden'], [], []
     wach_bleiben(True)
 
@@ -275,6 +279,14 @@ def main():
                      passiv=round(float(np.mean(passiv[-20000:])), 3) if passiv else 0,
                      runden_training=round(float(np.mean(runden_training[-500:])), 1) if runden_training else 0,
                      **ergebnis, vorsprung=round(guete, 3), abbrueche=env.abbrueche)
+        warten, js = env.zeiten()
+        dauer = max(uhr['schleife'], 1e-9)
+        zeile.update(partien_h=round(3600 * (stand['spiele'] - uhr['spiele']) / dauer),
+                     lern_s=round((stand['gradschritte'] - uhr['schritte']) / dauer, 1),
+                     z_lernen=round(uhr['lernen'] / dauer, 3), z_warten=round((warten - uhr['warten']) / dauer, 3),
+                     z_json=round((js - uhr['json']) / dauer, 3), z_wahl=round(uhr['wahl'] / dauer, 3))
+        uhr.update(wahl=0.0, lernen=0.0, schleife=0.0, spiele=stand['spiele'], schritte=stand['gradschritte'],
+                   warten=warten, json=js)
         neu = not os.path.exists(csv_pfad)
         with open(csv_pfad, 'a', newline='') as f:
             w = csv.DictWriter(f, fieldnames=list(zeile.keys()), delimiter=' ')
@@ -295,6 +307,7 @@ def main():
     eps = 1.0
     try:
         while datetime.now() < ende and not stopp['jetzt']:
+            t_schleife = time.perf_counter()
             eps = max(a.eps_ende, a.eps_start - (a.eps_start - a.eps_ende) * stand['spiele'] / a.eps_spiele)
             X = np.stack([q['obs'] for q in anfragen])
             M = np.stack([q['mask'] for q in anfragen])
@@ -317,7 +330,10 @@ def main():
                     puffer.add(s0, a0, a.gamma * phi(q) - phi0, q['obs'], q['mask'], False, ae0, m0, ak0)
                 offen[key] = (q['obs'], akt, phi(q), q.get('lehrer', -1), q['mask'], q.get('lehrerArt', 0))
             env.step_senden(aktionen)
+            t_lern = time.perf_counter()
+            uhr['wahl'] += t_lern - t_schleife              # Zugwahl inkl. Puffer fuellen
             trainiere_schritte(a.schritte_pro_zug)        # Python lernt, waehrend Node spielt
+            uhr['lernen'] += time.perf_counter() - t_lern
             anfragen, beendet = env.step_empfangen()
             for e in beendet:
                 stand['spiele'] += 1
@@ -327,6 +343,7 @@ def main():
                         s0, a0, phi0, ae0, m0, ak0 = offen.pop(key)
                         puffer.add(s0, a0, e['rewards'][pid] - phi0, leer_obs, leer_mask, True, ae0, m0, ak0)
                 runden_training.append(e['rounds'])
+            uhr['schleife'] += time.perf_counter() - t_schleife
             if time.time() - t_bewertung > a.bewerte_minuten * 60:
                 bewertung()
             if a.lerner == 'zufall1' and time.time() - t_generation > a.generation_minuten * 60:
