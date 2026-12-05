@@ -48,5 +48,10 @@ export function SymLine({ sym, color, skipDice = false }: { sym: Sym[]; color?: 
   );
 }
 
+/** The director: always the drawing from the original board. */
+export function DirectorIcon({ size = 18 }: { size?: number }) {
+  return <img className="dir-ico" src="img/director_icon.webp" alt="director" title="director" style={{ width: size, height: size }} />;
+}
+
 /** Short tag for a player: last word's first letter ("Clade B" → B, "Isabell" → I). */
 export const initial = (name: string) => (name.trim().split(/\s+/).at(-1) ?? '?').charAt(0).toUpperCase();

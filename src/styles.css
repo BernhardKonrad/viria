@@ -162,7 +162,6 @@ button { font: inherit; color: inherit; }
 .opp .stats { flex-wrap: nowrap; }
 .opp .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; border: 1.5px solid rgba(0,0,0,.35); }
 .opp .name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.opp.director .name::after { content: ' 🎬'; }
 .chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
 .chip { font-size: 10px; padding: 1px 6px; border-radius: 10px; background: var(--paper-2); border: 1px solid var(--rule); cursor: pointer; }
 .chip.bad { background: var(--red-soft); border-color: #e3a29a; }
@@ -425,3 +424,6 @@ textarea.text-input { resize: vertical; font-family: var(--sans); }
 .card-tile.playable { border-color: var(--accent); box-shadow: 0 2px 0 var(--accent); }
 .card-tile b { font-family: var(--hand); font-size: 14px; }
 .card-tile span { font-size: 10.5px; color: var(--ink-soft); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* the director: one icon everywhere */
+.dir-ico { display: inline-block; vertical-align: middle; object-fit: contain; mix-blend-mode: multiply; }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DirectorIcon } from './Sym';
 import type { Action, GameState, MutationAlloc, PhaseName, PlayerId } from '../engine/types';
 import { BUBBLES } from '../engine/types';
 import {
@@ -46,7 +47,7 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
       const phases: PhaseName[] = ['attack', 'transition', 'production', 'transmission', 'superVirus'];
       return (
         <div>
-          <p className="prompt">You are the director 🎬<small>Play personal cards first if you like, then choose the phase. You get the director bonus.</small></p>
+          <p className="prompt">You are the director <DirectorIcon size={20} /><small>Play personal cards first if you like, then choose the phase. You get the director bonus.</small></p>
           <div className="phase-grid">
             {phases.map((ph) => (
               <button key={ph} className="btn" disabled={phaseBlocked(s, ph)} onClick={() => act({ type: 'choosePhase', phase: ph })}>
@@ -80,8 +81,8 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
 
   if (st.t === 'phaseTurn' && myTurn) {
     const dir = me === s.director || st.bonusUsers.includes(me);
-    const head = (t: string, sub?: string) => (
-      <p className="prompt">{t}<small>{sub ?? `Actions left: ${st.actionsLeft}${dir ? ' · director bonus active 🎬' : ''}`}</small></p>
+    const head = (t: string, sub?: React.ReactNode) => (
+      <p className="prompt">{t}<small>{sub ?? <>Actions left: {st.actionsLeft}{dir && <> · director bonus active <DirectorIcon size={14} /></>}</>}</small></p>
     );
     const supers = (loc: 'front' | 'infected' | 'productive') => liveSupers(p).filter((v) => v.location === loc).length;
     switch (st.phase) {
@@ -117,7 +118,7 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
               {head(`You rolled ${pr.roll}`, pr.options.length === 2 ? 'Free choice!' : `Your transition number is ${p.transitionNumber}.`)}
               <div className="btn-row">
                 {pr.options.map((o) => <button key={o} className="btn primary" onClick={() => act({ type: 'transitionChoose', to: o })}>→ {o}</button>)}
-                {dir && !pr.rerolled && <button className="btn" onClick={() => act({ type: 'transitionReroll' })}>Roll again 🎬</button>}
+                {dir && !pr.rerolled && <button className="btn" onClick={() => act({ type: 'transitionReroll' })}>Roll again <DirectorIcon size={16} /></button>}
               </div>
             </div>
           );
@@ -138,7 +139,7 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
         const mod = productionModifier(s, me);
         return (
           <div>
-            {head('Production', `Dice ${sign(mod)}${dir ? ' · best of 2 🎬' : ''} · actions left ${st.actionsLeft}`)}
+            {head('Production', <>Dice {sign(mod)}{dir && <> · best of 2 <DirectorIcon size={14} /></>} · actions left {st.actionsLeft}</>)}
             <div className="btn-row">
               <B a={{ type: 'produce' }} cls="primary">Produce viruses</B>
               {dir && <B a={{ type: 'focusMutation' }}>Focus on mutation<small>+3ⓜ, +1 virus</small></B>}

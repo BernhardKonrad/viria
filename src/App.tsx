@@ -9,7 +9,7 @@ import type { Action, Card, CardKind, GameState, LogEntry } from './engine/types
 import { Board, HINTS, ProdTable, type FieldKey } from './ui/Board';
 import { EventFeed, PhaseBar, Scoreboard } from './ui/Hud';
 import { CardsDecision, DirectorDecision, MiniBoard, MutationDecision } from './ui/Decision';
-import { initial } from './ui/Sym';
+import { DirectorIcon, initial } from './ui/Sym';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
@@ -498,7 +498,7 @@ function RulesModal({ onClose }: { onClose: () => void }) {
         <h2>How to play Viria</h2>
         <p>Each player is one HIV strain in the same host. Infected T-cells either produce new viruses right away (and die) or go <b>latent</b> — hidden from drugs, but producing nothing. Find the best balance!</p>
         <p><b>Goal:</b> first to the target number of victory points. Points come from latent T-cells, transmitted viruses, super viruses and resistance mutations.</p>
-        <p><b>Each turn</b> one player is the director 🎬: they draw a personal card (treatments in red happen immediately), everyone may play personal cards, then the director chooses a phase. Everyone plays that phase, the director with a bonus.</p>
+        <p><b>Each turn</b> one player is the director <DirectorIcon />: they draw a personal card (treatments in red happen immediately), everyone may play personal cards, then the director chooses a phase. Everyone plays that phase, the director with a bonus.</p>
         <p><b>The cycle:</b> Attack (viruses → infected T-cells) → Transition (infected → productive or latent) → Production (productive cells → new viruses + mutation points). Mutation points on a phase make you better in it.</p>
         <p>Tap any field on the board to see its exact rule.</p>
       </div>

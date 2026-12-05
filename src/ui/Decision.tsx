@@ -7,7 +7,7 @@ import {
 } from '../engine/engine';
 import { CARD_DEFS } from '../engine/cards';
 import { transitionRange } from './Board';
-import { SymIconView, initial } from './Sym';
+import { DirectorIcon, SymIconView, initial } from './Sym';
 import { Stepper } from './Controls';
 
 // ------------------------------------------------------------------ maths for the previews
@@ -202,7 +202,7 @@ export function DirectorDecision({ s, me, act, onCard }: { s: GameState; me: Pla
     <div className="decision">
       <div className="decision-head">
         <div>
-          <h2>You are the director 🎬 — choose the phase</h2>
+          <h2>You are the director <DirectorIcon size={24} /> — choose the phase</h2>
           <span className="sub">Everyone plays it; you get the director bonus. Play personal cards first if you like.</span>
         </div>
       </div>

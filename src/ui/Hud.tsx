@@ -1,7 +1,7 @@
 import type { CardKind, GameState, PhaseName, PlayerId, Step } from '../engine/types';
 import { PHASE_LABEL, liveSupers, mutTotal, supply, victoryPoints, waitingOn } from '../engine/engine';
 import { CARD_DEFS } from '../engine/cards';
-import { SymLine, initial } from './Sym';
+import { DirectorIcon, SymLine, initial } from './Sym';
 
 /** The phase being played right now (null while cards are played / the director chooses). */
 export function currentPhase(s: GameState, st: Step | null = s.step): PhaseName | null {
@@ -31,7 +31,7 @@ export function PhaseBar({ s }: { s: GameState }) {
     <div className="phasebar">
       <span className="round">Round {s.round}</span>
       <span className="director" title="Director this round">
-        <span className="dot" style={{ background: d.color }} />🎬 {d.name}
+        <span className="dot" style={{ background: d.color }} /><DirectorIcon /> {d.name}
       </span>
       {steps.map((x, i) => (
         <span key={i} className={`pstep ${x.on ? 'on' : ''}`}>{x.label}</span>
@@ -60,7 +60,7 @@ export function Scoreboard({ s, me, onInfo }: { s: GameState; me: PlayerId; onIn
           <div key={p.id} className={`ptile ${acting ? 'acting' : ''}`} style={{ ['--pc' as string]: p.color }}>
             <div className="ptile-row">
               <span className="dot" style={{ background: p.color }} />
-              <span className="pname">{p.id === me ? 'You' : p.name}{s.director === p.id ? ' 🎬' : ''}</span>
+              <span className="pname">{p.id === me ? 'You' : p.name}{s.director === p.id && <> <DirectorIcon size={16} /></>}</span>
               <span className="pvp">{vp}<small>/{target}</small></span>
             </div>
             <div className={`vptrack ${close ? 'close' : ''}`}>
