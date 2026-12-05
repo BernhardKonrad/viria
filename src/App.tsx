@@ -74,7 +74,8 @@ export default function App() {
   // trained networks per rule variant, listed in public/models/index.json
   type Modell = MLPWeights & { meta?: Record<string, unknown> };
   // stufe = difficulty shown in the setup; entries are listed from easy to hard
-  type IndexEintrag = { datei: string; stufe: string; name: string };
+  // werte: false = a policy network (PPO) – its outputs are move preferences, not win-chance estimates (Q-values)
+  type IndexEintrag = { datei: string; stufe: string; name: string; werte?: boolean };
   const [modellIndex, setModellIndex] = useState<Partial<Record<Variante, IndexEintrag[]>>>({});
   const [models, setModels] = useState<Record<string, Modell>>({});
   useEffect(() => {
@@ -104,6 +105,12 @@ export default function App() {
   ];
   const [gegnerDatei, setGegnerDatei] = useState<string>(() => load<string>(GEGNER_KEY) ?? 'regel');
   const brain = game && gegnerDatei !== 'regel' ? models[gegnerDatei] ?? null : null;
+  // the strongest loaded value network (Q-values) of a variant: rates options as win chances
+  const werteNetz = (v: Variante) =>
+    (modellIndex[v] ?? []).filter((e) => e.werte !== false).map((e) => models[e.datei]).filter(Boolean).at(-1) ?? null;
+  // whose estimates the bot thoughts show: the bot's own network, or – for a policy network – the value network
+  const denker = !game || !brain ? null
+    : (modellIndex[varianteOf(game)] ?? []).find((e) => e.datei === gegnerDatei)?.werte === false ? werteNetz(varianteOf(game)) : brain;
 
   // ---- test helpers: game record, notes, bot thoughts
   const gameRef = useRef(game);
@@ -195,8 +202,8 @@ export default function App() {
     }
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
     // (a stage-1 net leaves card plays to the rule bot – then there is nothing of its own to show)
-    const th = prefs.gedanken && brain && !(brain.actions === N_ACTIONS_1 && m.action.type === 'playCard')
-      ? think(brain, game, m.pid) : null;
+    const th = prefs.gedanken && denker && !(denker.actions === N_ACTIONS_1 && m.action.type === 'playCard')
+      ? think(denker, game, m.pid) : null;
     const g: Gedanke | null = th ? { ...th, vorher: true, gewaehlt: matchOption(game, th, m.action)?.idx } : null;
     let t2: ReturnType<typeof setTimeout> | undefined;
     const ziehen = () => {
@@ -220,14 +227,14 @@ export default function App() {
       t2 = setTimeout(ziehen, DENKZEIT[prefs.speed]);
     }, wait);
     return () => { clearTimeout(t); if (t2) clearTimeout(t2); };
-  }, [game, screen, prefs.speed, me, dice, brain, prefs.gedanken]);
+  }, [game, screen, prefs.speed, me, dice, brain, denker, prefs.gedanken]);
 
   // the network's view of my own decision (shown on request), and my estimated chance
   const meinTipp = useMemo(() => {
-    if (!game || !prefs.gedanken || !brain || screen !== 'game') return null;
+    if (!game || !prefs.gedanken || !denker || screen !== 'game') return null;
     if (game.step.t === 'cardWindow' && (game.step.humanReady.includes(me) || (game.director !== me && !hasPlayableCard(game, me)))) return null;
-    return think(brain, game, me);
-  }, [game, brain, prefs.gedanken, me, screen]);
+    return think(denker, game, me);
+  }, [game, denker, prefs.gedanken, me, screen]);
   useEffect(() => {
     setTippOffen(false);
     if (meinTipp) schaetze(me, meinTipp.options[0].p);
@@ -303,8 +310,8 @@ export default function App() {
   const s = game;
   const p = s.players[me];
   const st = s.step;
-  // the strongest loaded network of this variant rates the decisions in the analysis
-  const analyseNetz = (modellIndex[varianteOf(s)] ?? []).map((e) => models[e.datei]).filter(Boolean).at(-1) ?? null;
+  // the strongest loaded value network of this variant rates the decisions in the analysis
+  const analyseNetz = werteNetz(varianteOf(s));
   const analyseStarten = () => { if (aufzRef.current) { setMenuOffen(false); setAnalyse(structuredClone(aufzRef.current)); } };
   const reactionForMe = st.t === 'reaction' && waitingOn(s).includes(me);
   // decisions of the human that get their own view (the full board shrinks to a table)
