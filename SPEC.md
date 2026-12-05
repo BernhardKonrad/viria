@@ -36,6 +36,9 @@ notes `Notizen.txt`, board `board11.png` (Dropbox `/Bernhard/Viria`).
     lymph node, attack mutations count, no director bonus; Virus Takeover — name amounts
     first, bad luck if the player has fewer; Director's Bonus not for transmission;
     nullified Antibody response protects everyone.
+14. Producing is optional: a player may end their production turn without producing (only the
+    Protease Inhibitor forces one production). Keeping a productive cell for one's own director
+    turn (Focus on Mutation) is a real strategy, so the app never produces automatically.
 
 ## Deck (48)
 Treatments (1 each): Antibody Immune Response, Reverse-Transcriptase Inhibitor,
