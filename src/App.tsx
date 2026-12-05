@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyAction, hasPlayableCard, newGame, RuleError, victoryPoints, waitingOn, canApply, liveSupers } from './engine/engine';
-import { nextNeuralBotMove, neuralTop, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
+import { nextNeuralBotMove, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
 import { neueAufzeichnung, type Aufzeichnung } from './engine/replay';
 import { varianteOf } from './engine/engine';
 import { type Variante } from './engine/types';
@@ -10,6 +10,7 @@ import { Board, HINTS, ProdTable, type FieldKey } from './ui/Board';
 import { EventFeed, PhaseBar, Scoreboard } from './ui/Hud';
 import { CardsDecision, DirectorDecision, MiniBoard, MutationDecision } from './ui/Decision';
 import { DirectorIcon, initial } from './ui/Sym';
+import { OptionBars, ThoughtPanel, matchOption, think, type Option, type Thought } from './ui/Thoughts';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
@@ -57,6 +58,9 @@ function autoProduction(s: GameState, me: number): Action | null {
   if (liveSupers(s.players[me]).some((v) => v.location === 'productive')) return null;
   return canApply(s, me, { type: 'produce' }) ? { type: 'produce' } : { type: 'endTurn' };
 }
+
+/** How long a bot shows what it is weighing before it moves (bot thoughts on). */
+const DENKZEIT = { slow: 2200, normal: 1500, fast: 900 };
 
 const DELAY = { slow: 1500, normal: 900, fast: 380 };
 
@@ -119,7 +123,26 @@ export default function App() {
   const [notizOffen, setNotizOffen] = useState(false);
   const [notizText, setNotizText] = useState('');
   const [notizListe, setNotizListe] = useState(false);
-  const [gedanke, setGedanke] = useState<{ pid: number; top: { label: string; q: number }[] } | null>(null);
+  // what the neural bots think (test helper, menu → Bot thoughts)
+  type Gedanke = Thought & { vorher: boolean; gewaehlt?: number };
+  const [gedanke, setGedanke] = useState<Gedanke | null>(null);                    // last bot decision
+  const [gedankenLog, setGedankenLog] = useState<Record<number, Gedanke>>({});      // log n → thought behind it
+  const [gedankeZeigen, setGedankeZeigen] = useState<Gedanke | null>(null);         // popup from the event feed
+  const [chancen, setChancen] = useState<Record<number, { p: number; prev?: number }>>({}); // last estimate per player
+  const vorMeinemZug = useRef<Record<number, number> | null>(null);
+  const [meinungen, setMeinungen] = useState<{ pid: number; vorher: number; nachher: number }[]>([]);
+  const [vergleich, setVergleich] = useState<{ best: Option; mine?: Option } | null>(null);
+  const [tippOffen, setTippOffen] = useState(false);
+  /** Remember a player's estimated win chance; for opponents, note how my last move changed it. */
+  const schaetze = (pid: number, p: number) => {
+    setChancen((c) => ({ ...c, [pid]: { p, prev: c[pid]?.p } }));
+    const vor = vorMeinemZug.current;
+    if (vor && vor[pid] !== undefined) {
+      const vorher = vor[pid];
+      delete vor[pid];
+      setMeinungen((m) => [...m.filter((x) => x.pid !== pid), { pid, vorher, nachher: p }]);
+    }
+  };
   /** Apply a move and append it to the game record. */
   const ausfuehren = (g: GameState, pid: number, action: Action): GameState => {
     const neu = applyAction(g, pid, action);
@@ -186,20 +209,54 @@ export default function App() {
       return;
     }
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
+    // (a stage-1 net leaves card plays to the rule bot – then there is nothing of its own to show)
+    const th = prefs.gedanken && brain && !(brain.actions === N_ACTIONS_1 && m.action.type === 'playCard')
+      ? think(brain, game, m.pid) : null;
+    const g: Gedanke | null = th ? { ...th, vorher: true, gewaehlt: matchOption(game, th, m.action)?.idx } : null;
+    let t2: ReturnType<typeof setTimeout> | undefined;
+    const ziehen = () => {
+      if (gameRef.current !== game) return;
+      const n = (game.log.at(-1)?.n ?? 0) + 1;
+      try {
+        const neu = ausfuehren(game, m.pid, m.action);
+        setGame(neu);
+        if (g) {
+          setGedanke({ ...g, vorher: false });
+          if (neu.log.some((e) => e.n === n)) setGedankenLog((l) => ({ ...l, [n]: { ...g, vorher: false } }));
+        }
+      } catch (e) { console.error('bot move failed', e, m); }
+    };
     const t = setTimeout(() => {
       if (gameRef.current !== game) return;
-      // (a stage-1 net leaves card plays to the rule bot – then there is nothing of its own to show)
-      if (prefs.gedanken && brain && !(brain.actions === N_ACTIONS_1 && m.action.type === 'playCard')) {
-        const top = neuralTop(brain, game, m.pid);
-        if (top.length) setGedanke({ pid: m.pid, top });
-      }
-      try { setGame(ausfuehren(game, m.pid, m.action)); } catch (e) { console.error('bot move failed', e, m); }
+      if (!g) return ziehen();
+      // show what the bot is weighing, then make the move
+      setGedanke(g);
+      schaetze(g.pid, g.options[0].p);
+      t2 = setTimeout(ziehen, DENKZEIT[prefs.speed]);
     }, wait);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); if (t2) clearTimeout(t2); };
   }, [game, screen, prefs.speed, me, dice, brain, prefs.gedanken]);
+
+  // the network's view of my own decision (shown on request), and my estimated chance
+  const meinTipp = useMemo(() => {
+    if (!game || !prefs.gedanken || !brain || screen !== 'game') return null;
+    if (game.step.t === 'cardWindow' && (game.step.humanReady.includes(me) || (game.director !== me && !hasPlayableCard(game, me)))) return null;
+    return think(brain, game, me);
+  }, [game, brain, prefs.gedanken, me, screen]);
+  useEffect(() => {
+    setTippOffen(false);
+    if (meinTipp) schaetze(me, meinTipp.options[0].p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meinTipp]);
 
   const act = (a: Action) => {
     if (!game) return;
+    if (meinTipp) {
+      // compare my move with the bot's choice; remember the opponents' estimates to see how they react
+      setVergleich({ best: meinTipp.options[0], mine: matchOption(game, meinTipp, a) });
+      vorMeinemZug.current = Object.fromEntries(Object.entries(chancen).filter(([pid]) => Number(pid) !== me).map(([pid, c]) => [pid, c.p]));
+      setMeinungen([]);
+    }
     try { setGame(ausfuehren(game, me, a)); setError(''); sfx.click(); }
     catch (e) { if (e instanceof RuleError) setError(e.message); else throw e; }
   };
@@ -218,7 +275,7 @@ export default function App() {
     save(GEGNER_KEY, gegner);
     aufzRef.current = neueAufzeichnung(start, gegner);
     save(AUFZ_KEY, aufzRef.current);
-    setGedanke(null);
+    setGedanke(null); setGedankenLog({}); setChancen({}); setMeinungen([]); setVergleich(null); vorMeinemZug.current = null;
     lastN.current = g.log.at(-1)?.n ?? 0;
     setGame(g);
     setScreen('game');
@@ -277,8 +334,8 @@ export default function App() {
       </div>
       <div className={`main ${decision ? 'focus' : ''}`}>
         <div className="left">
-          <Scoreboard s={s} me={me} onInfo={setInfoCard} />
-          <EventFeed s={s} onOpen={() => setShowLog(true)} />
+          <Scoreboard s={s} me={me} onInfo={setInfoCard} chancen={prefs.gedanken && brain ? chancen : undefined} />
+          <EventFeed s={s} onOpen={() => setShowLog(true)} gedanken={prefs.gedanken ? gedankenLog : undefined} onThought={setGedankeZeigen} />
         </div>
         {decision && (
           <div className="decision-area">
@@ -286,29 +343,16 @@ export default function App() {
             {decision === 'mutation' && <MutationDecision s={s} me={me} act={act} />}
             {decision === 'director' && <DirectorDecision s={s} me={me} act={act} onCard={setCardOpen} />}
             {decision === 'cards' && <CardsDecision s={s} me={me} act={act} onCard={setCardOpen} />}
+            {prefs.gedanken && <ThoughtPanel inline s={s} me={me} hasBrain={!!brain} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
+              onTipp={() => setTippOffen(true)} vergleich={vergleich} meinungen={meinungen} />}
             <div className="error">{error}</div>
           </div>
         )}
         {!decision && <div style={{ position: 'relative', minHeight: 0, display: 'grid' }}>
           <Board s={s} onHint={setHint} />
           {ticker && ticker.n < 0 && !dice && <div className="ticker" key={ticker.n}>{ticker.text}</div>}
-          {prefs.gedanken && (
-            <div className="gedanke">
-              {!brain && <span>🧠 Bot thoughts need a neural opponent.</span>}
-              {brain && !gedanke && <span>🧠 Waiting for the next bot decision…</span>}
-              {brain && gedanke && (
-                <>
-                  <b style={{ color: s.players[gedanke.pid].color }}>{s.players[gedanke.pid].name}</b> considered:
-                  <ol>
-                    {gedanke.top.map((t, i) => (
-                      <li key={i} className={i === 0 ? 'gewaehlt' : ''}>{t.label} <span className="q">{t.q.toFixed(2)}</span></li>
-                    ))}
-                  </ol>
-                  {gedanke.top.length > 1 && Math.abs(gedanke.top[0].q - gedanke.top[1].q) < 0.02 && <small>close call</small>}
-                </>
-              )}
-            </div>
-          )}
+          {prefs.gedanken && <ThoughtPanel s={s} me={me} hasBrain={!!brain} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
+            onTipp={() => setTippOffen(true)} vergleich={vergleich} meinungen={meinungen} />}
         </div>}
         {!decision && <div className="side">
           {p.hand.length > 0 && (
@@ -387,6 +431,16 @@ export default function App() {
               <button className="btn" disabled={!aufzRef.current} onClick={() => herunterladen(`viria-partie-${stempel()}.json`, aufzRef.current)}>⬇ Record</button>
               <button className="btn primary" onClick={() => setScreen('setup')}>Play again</button>
             </div>
+          </div>
+        </div>
+      )}
+      {gedankeZeigen && (
+        <div className="overlay" onClick={() => setGedankeZeigen(null)}>
+          <div className="modal" style={{ width: 400 }} onClick={(e) => e.stopPropagation()}>
+            <button className="close" onClick={() => setGedankeZeigen(null)}>×</button>
+            <h2><span style={{ color: s.players[gedankeZeigen.pid].color }}>{s.players[gedankeZeigen.pid].name}</span> weighed</h2>
+            <p style={{ fontSize: 11.5, color: 'var(--ink-soft)', margin: '0 0 6px' }}>Estimated win chance after each option, as the network sees it.</p>
+            <OptionBars options={gedankeZeigen.options} max={8} mark={gedankeZeigen.gewaehlt} />
           </div>
         </div>
       )}

@@ -43,7 +43,11 @@ export function PhaseBar({ s }: { s: GameState }) {
 const BAD: CardKind[] = ['negAttack', 'negProduction', 'removeSuper'];
 
 /** All players as equal tiles: victory points as a race to the target, who is acting now. */
-export function Scoreboard({ s, me, onInfo }: { s: GameState; me: PlayerId; onInfo: (k: CardKind) => void }) {
+export function Scoreboard({ s, me, onInfo, chancen }: {
+  s: GameState; me: PlayerId; onInfo: (k: CardKind) => void;
+  /** test helper: each player's win chance as the neural bot estimated it at their last decision */
+  chancen?: Record<number, { p: number; prev?: number }>;
+}) {
   const target = s.settings.targetVP;
   const waiting = waitingOn(s);
   const activeOn = (pid: number) => s.active.filter((a) => a.holder === pid || (a.owner === pid && a.card.kind === 'directorBonus'));
@@ -72,6 +76,15 @@ export function Scoreboard({ s, me, onInfo }: { s: GameState; me: PlayerId; onIn
               <span title="Personal cards in hand">🃏 <b>{p.hand.length}</b></span>
               {supers > 0 && <span title="Super viruses">★ <b>{supers}</b></span>}
               {bag <= 5 && <span className="warn" title="Tokens left in the bag">bag <b>{bag}</b></span>}
+              {chancen?.[p.id] && (() => {
+                const c = chancen[p.id];
+                const d = c.prev === undefined ? 0 : c.p - c.prev;
+                return (
+                  <span className="chance" title="Win chance as the neural bot estimates it (at this player's last decision)">
+                    🧠 <b>{Math.round(c.p * 100)}%</b>{Math.abs(d) >= 0.01 && <span className={d < 0 ? 'down' : 'up'}>{d < 0 ? '▼' : '▲'}</span>}
+                  </span>
+                );
+              })()}
               {acting && <span className="acting-label">{p.id === me ? 'your turn' : 'acting…'}</span>}
             </div>
             {activeOn(p.id).length > 0 && (
@@ -91,7 +104,11 @@ export function Scoreboard({ s, me, onInfo }: { s: GameState; me: PlayerId; onIn
 }
 
 /** The last few events, newest first, in the colour of the player they concern. */
-export function EventFeed({ s, onOpen }: { s: GameState; onOpen: () => void }) {
+export function EventFeed<T>({ s, onOpen, gedanken, onThought }: {
+  s: GameState; onOpen: () => void;
+  /** test helper: bot thoughts behind log entries (by log number) */
+  gedanken?: Record<number, T>; onThought?: (t: T) => void;
+}) {
   const last = s.log.slice(-8).reverse();
   return (
     <div className="feed" onClick={onOpen} title="Tap for the full game log">
@@ -103,6 +120,9 @@ export function EventFeed({ s, onOpen }: { s: GameState; onOpen: () => void }) {
             <span className="ptag" style={{ background: s.players[e.player].color }}>{initial(s.players[e.player].name)}</span>
           )}
           {e.sym ? <SymLine sym={e.sym} /> : e.text}
+          {gedanken?.[e.n] && (
+            <button className="think-btn" title="What the bot weighed" onClick={(ev) => { ev.stopPropagation(); onThought?.(gedanken[e.n]); }}>🧠</button>
+          )}
         </div>
       ))}
     </div>

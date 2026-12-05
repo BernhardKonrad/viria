@@ -518,8 +518,9 @@ export function aktionLabel(s: GameState, pid: PlayerId, idx: number): string {
     case 'useDirectorBonus': return a.use ? "Use Director's Bonus" : "Keep Director's Bonus";
     case 'chooseTransitionNumber': return `Transition number ${a.n}`;
     case 'placeMutation': {
-      const e = EXT[idx - N_ACTIONS_1];
-      return `Mutation: ${e && e.t === 'mutation' ? e.name : ''} (${a.alloc.attack}/${a.alloc.transition}/${a.alloc.production}/${a.alloc.transmission})`;
+      const teile = (['attack', 'transition', 'production', 'transmission'] as const)
+        .filter((b) => a.alloc[b] > 0).map((b) => `${PHASE_NAME[b]} ${a.alloc[b]}`);
+      return `Mutation: ${teile.join(' · ') || 'none'}`;
     }
     case 'playCard': {
       const karte = s.players[pid].hand.find((c) => c.id === a.cardId);
