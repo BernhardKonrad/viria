@@ -30,8 +30,34 @@ export function think(w: MLPWeights, s: GameState, pid: PlayerId): Thought | nul
 
 /** The option that corresponds to an action the player actually took (if the network knows it). */
 export function matchOption(s: GameState, t: Thought, a: Action): Option | undefined {
-  const key = JSON.stringify(a);
-  return t.options.find((o) => JSON.stringify(toAction(s, t.pid, o.idx)) === key);
+  const key = stableKey(a);
+  return t.options.find((o) => stableKey(toAction(s, t.pid, o.idx)) === key);
+}
+
+/**
+ * Like matchOption, but for moves the network only knows in coarse steps (mutation splits, bids)
+ * falls back to the nearest option of the same kind. `approx` tells whether it was not exact.
+ */
+export function matchNearest(s: GameState, t: Thought, a: Action): { o?: Option; approx: boolean } {
+  const exakt = matchOption(s, t, a);
+  if (exakt) return { o: exakt, approx: false };
+  let best: Option | undefined, dist = Infinity;
+  for (const o of t.options) {
+    const b = toAction(s, t.pid, o.idx);
+    let d = Infinity;
+    if (a.type === 'placeMutation' && b?.type === 'placeMutation') {
+      d = (['attack', 'transition', 'production', 'transmission'] as const).reduce((x, k) => x + Math.abs(a.alloc[k] - b.alloc[k]), 0);
+    } else if (a.type === 'bid' && b?.type === 'bid') d = Math.abs(a.amount - b.amount);
+    if (d < dist) { dist = d; best = o; }
+  }
+  return { o: best, approx: !!best };
+}
+
+/** JSON with sorted keys, so the same action from the UI and from the network compares equal. */
+function stableKey(x: unknown): string {
+  return JSON.stringify(x, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+    : v));
 }
 
 export const pctText = (p: number) => `${Math.round(p * 100)}%`;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { applyAction, hasPlayableCard, newGame, RuleError, victoryPoints, waitingOn, canApply, liveSupers } from './engine/engine';
+import { applyAction, hasPlayableCard, newGame, RuleError, victoryPoints, waitingOn } from './engine/engine';
 import { nextNeuralBotMove, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
 import { neueAufzeichnung, type Aufzeichnung } from './engine/replay';
 import { varianteOf } from './engine/engine';
@@ -11,6 +11,8 @@ import { EventFeed, PhaseBar, Scoreboard } from './ui/Hud';
 import { CardsDecision, DirectorDecision, MiniBoard, MutationDecision } from './ui/Decision';
 import { DirectorIcon, initial } from './ui/Sym';
 import { OptionBars, ThoughtPanel, matchOption, think, type Option, type Thought } from './ui/Thoughts';
+import { AnalysisScreen } from './ui/Analysis';
+import type { Aufzeichnung as AufzeichnungT } from './engine/replay';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
@@ -46,19 +48,6 @@ function vollbild() { void document.documentElement.requestFullscreen?.().catch(
 /** Phones and tablets: go fullscreen automatically when the game starts. */
 const istTouch = () => window.matchMedia?.('(pointer: coarse)').matches ?? false;
 
-/**
- * In the production phase there is usually one action and the only alternative to producing is doing nothing,
- * which never helps. Returns the move to make automatically, or null when the player has a real choice
- * (director bonus: focus on mutation / best of two; a super virus in the productive cells).
- */
-function autoProduction(s: GameState, me: number): Action | null {
-  const st = s.step;
-  if (st.t !== 'phaseTurn' || st.phase !== 'production' || !waitingOn(s).includes(me)) return null;
-  if (me === s.director || st.bonusUsers.includes(me)) return null;
-  if (liveSupers(s.players[me]).some((v) => v.location === 'productive')) return null;
-  return canApply(s, me, { type: 'produce' }) ? { type: 'produce' } : { type: 'endTurn' };
-}
-
 /** How long a bot shows what it is weighing before it moves (bot thoughts on). */
 const DENKZEIT = { slow: 2200, normal: 1500, fast: 900 };
 
@@ -77,6 +66,7 @@ export default function App() {
   const [showLog, setShowLog] = useState(false);
   const [rules, setRules] = useState(false);
   const [menuOffen, setMenuOffen] = useState(false);
+  const [analyse, setAnalyse] = useState<AufzeichnungT | null>(null);   // record being analysed
   const [dice, setDice] = useState<{ entry: LogEntry; until: number } | null>(null);
   const [ticker, setTicker] = useState<LogEntry | null>(null);
   const [error, setError] = useState('');
@@ -199,13 +189,8 @@ export default function App() {
         const t = setTimeout(() => { if (gameRef.current === game) setGame(ausfuehren(game, me, { type: 'pass' })); }, 250);
         return () => clearTimeout(t);
       }
-      // production without a real choice (no director bonus, no super virus): produce automatically
-      const auto = autoProduction(game, me);
-      if (auto) {
-        const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
-        const t = setTimeout(() => { if (gameRef.current === game) setGame(ausfuehren(game, me, auto)); }, wait);
-        return () => clearTimeout(t);
-      }
+      // no automatic production: keeping a productive cell for one's own director turn (Focus on Mutation)
+      // is a real option – forcing production cost the Hard bot 4–9 points of win rate (05.12.2026)
       return;
     }
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
@@ -318,6 +303,9 @@ export default function App() {
   const s = game;
   const p = s.players[me];
   const st = s.step;
+  // the strongest loaded network of this variant rates the decisions in the analysis
+  const analyseNetz = (modellIndex[varianteOf(s)] ?? []).map((e) => models[e.datei]).filter(Boolean).at(-1) ?? null;
+  const analyseStarten = () => { if (aufzRef.current) { setMenuOffen(false); setAnalyse(structuredClone(aufzRef.current)); } };
   const reactionForMe = st.t === 'reaction' && waitingOn(s).includes(me);
   // decisions of the human that get their own view (the full board shrinks to a table)
   const decision = st.t === 'placeMutation' && waitingOn(s).includes(me) ? 'mutation'
@@ -429,11 +417,13 @@ export default function App() {
             <div className="btn-row">
               <button className="btn" onClick={() => setScreen('start')}>Menu</button>
               <button className="btn" disabled={!aufzRef.current} onClick={() => herunterladen(`viria-partie-${stempel()}.json`, aufzRef.current)}>⬇ Record</button>
+              <button className="btn" disabled={!aufzRef.current || !analyseNetz} title={analyseNetz ? '' : 'Needs a trained network for this variant'} onClick={analyseStarten}>📊 Analyse</button>
               <button className="btn primary" onClick={() => setScreen('setup')}>Play again</button>
             </div>
           </div>
         </div>
       )}
+      {analyse && analyseNetz && <AnalysisScreen rec={analyse} w={analyseNetz} me={me} onClose={() => setAnalyse(null)} />}
       {gedankeZeigen && (
         <div className="overlay" onClick={() => setGedankeZeigen(null)}>
           <div className="modal" style={{ width: 400 }} onClick={(e) => e.stopPropagation()}>
@@ -457,6 +447,7 @@ export default function App() {
                 Bot speed: {prefs.speed}
               </button>
               <button className="btn" onClick={() => { setMenuOffen(false); vollbild(); }}>⛶ Fullscreen</button>
+              <button className="btn" disabled={!aufzRef.current || !analyseNetz} onClick={analyseStarten}>📊 Analyse the game so far</button>
               <div className="menu-sep">Test helpers</div>
               <button className="btn" onClick={() => { setMenuOffen(false); setNotizOffen(true); }}>📝 Write a note</button>
               <button className="btn" onClick={() => { setPrefs({ ...prefs, gedanken: !prefs.gedanken }); setGedanke(null); }}>
