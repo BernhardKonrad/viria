@@ -1,0 +1,87 @@
+# Viria-Trainingslauf auf einem GitHub-Actions-Rechner (oeffentliches Repo: Linux, 4 vCPU, 16 GB, max. 6 h).
+# Diese Datei liegt im Haupt-Repo nur als Vorlage; `gha_lauf.py einrichten` legt sie im Trainings-Repo
+# unter .github/workflows/lauf.yml ab. Gestartet wird sie von `gha_lauf.py starten`.
+#
+# Paket und Ergebnisse sind mit VIRIA_SCHLUESSEL (Repo-Secret) verschluesselt: Release-Assets und Artefakte eines
+# oeffentlichen Repos kann jeder angemeldete GitHub-Nutzer laden. Das Protokoll (stdout) ist dagegen lesbar.
+name: viria-lauf
+run-name: ${{ inputs.name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: Laufname (= Ergebnisordner)
+        required: true
+        type: string
+      paket:
+        description: Name des verschluesselten Pakets im Release "pakete"
+        required: true
+        type: string
+      stunden:
+        description: Laufzeit in Stunden (hoechstens 5.5)
+        required: true
+        type: string
+      argumente:
+        description: JSON-Liste der Argumente fuer kaggle_start.py
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  lauf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: numpy
+        run: python -m pip install --quiet numpy
+      - name: Paket laden und entschluesseln
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAKET: ${{ inputs.paket }}
+          SCHLUESSEL: ${{ secrets.VIRIA_SCHLUESSEL }}
+        run: |
+          gh release download pakete -R "$GITHUB_REPOSITORY" -p "$PAKET" -D "$RUNNER_TEMP"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SCHLUESSEL \
+            -in "$RUNNER_TEMP/$PAKET" -out "$RUNNER_TEMP/paket.zip"
+          mkdir -p "$RUNNER_TEMP/paket" "$RUNNER_TEMP/arbeit" "$RUNNER_TEMP/leer"
+          unzip -q "$RUNNER_TEMP/paket.zip" -d "$RUNNER_TEMP/paket"
+          nproc; free -g | head -2; grep -m1 'model name' /proc/cpuinfo
+      - name: Training
+        env:
+          KAGGLE_INPUT: ${{ runner.temp }}/leer
+          KAGGLE_WORKING: ${{ runner.temp }}/arbeit
+          STUNDEN: ${{ inputs.stunden }}
+          ARGUMENTE: ${{ inputs.argumente }}
+        run: |
+          python - <<'EOF'
+          import json, os, subprocess, sys
+          stunden = min(float(os.environ['STUNDEN']), 5.5)
+          start = os.path.join(os.environ['RUNNER_TEMP'], 'paket', 'kaggle_start.py')
+          argumente = [str(x) for x in json.loads(os.environ['ARGUMENTE'])]
+          sys.exit(subprocess.run([sys.executable, '-u', start, '--stunden', str(stunden), *argumente]).returncode)
+          EOF
+      - name: Ergebnisse verschluesseln
+        if: always()
+        env:
+          SCHLUESSEL: ${{ secrets.VIRIA_SCHLUESSEL }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/arbeit/ergebnisse"
+          tar czf "$RUNNER_TEMP/ergebnisse.tgz" -C "$RUNNER_TEMP/arbeit" ergebnisse
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:SCHLUESSEL \
+            -in "$RUNNER_TEMP/ergebnisse.tgz" -out "$RUNNER_TEMP/ergebnisse.tgz.enc"
+          ls -la "$RUNNER_TEMP/ergebnisse.tgz.enc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ergebnisse
+          path: ${{ runner.temp }}/ergebnisse.tgz.enc
+          retention-days: 14
