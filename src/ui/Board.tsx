@@ -1,4 +1,5 @@
-import type { GameState, PlayerId } from '../engine/types';
+import type { GameState, PhaseName, PlayerId } from '../engine/types';
+import { currentPhase } from './Hud';
 import { hasActive, hatDendriten, hatTransmission, liveSupers } from '../engine/engine';
 
 export type FieldKey =
@@ -54,14 +55,43 @@ function Bubbles({ s, bubble }: { s: GameState; bubble: 'attack' | 'transition' 
   );
 }
 
+/** Free-choice band of the transition: the number ± the mutation points on transition. */
+export function transitionRange(p: GameState['players'][number]) {
+  const t = p.transitionNumber, mp = p.mutation.transition;
+  if (!t) return { lo: 0, hi: 0, label: '?' };
+  const lo = Math.max(1, t - mp), hi = Math.min(20, t + mp);
+  return { lo, hi, label: lo === hi ? `${t}` : `${lo}–${hi}` };
+}
+
+/** Grid sizes: the field of the phase being played (and the fields it acts on) gets more room. */
+const LAYOUT: Record<PhaseName | 'none', React.CSSProperties> = {
+  none:         { gridTemplateColumns: '1fr 1.15fr 1fr 1.05fr', gridTemplateRows: '1fr 1fr 1fr' },
+  attack:       { gridTemplateColumns: '1fr 1.6fr 0.9fr 0.85fr', gridTemplateRows: '1.35fr 1.15fr 0.85fr' },
+  transition:   { gridTemplateColumns: '0.85fr 1.1fr 1.6fr 0.85fr', gridTemplateRows: '1.05fr 1.3fr 1.05fr' },
+  production:   { gridTemplateColumns: '0.85fr 0.95fr 1.2fr 1.5fr', gridTemplateRows: '1.2fr 1.2fr 0.9fr' },
+  transmission: { gridTemplateColumns: '1.6fr 1.3fr 0.9fr 0.85fr', gridTemplateRows: '0.9fr 0.9fr 1.4fr' },
+  superVirus:   { gridTemplateColumns: '0.9fr 0.95fr 1fr 1.6fr', gridTemplateRows: '0.9fr 0.95fr 1.4fr' },
+};
+
+/** Production table (dice total → viruses), shown in the production hint. */
+export function ProdTable() {
+  return (
+    <div className="prodtable">
+      <span>roll</span><span>viruses</span>
+      <span>≤0</span><span>0</span><span>1–3</span><span>4</span><span>4–6</span><span>5</span><span>7–9</span><span>6</span>
+      <span>10–12</span><span>7</span><span>13–15</span><span>8</span><span>16–18</span><span>9</span><span>≥19</span><span>10</span>
+    </div>
+  );
+}
+
 export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => void }) {
-  const current = s.step.t === 'phaseTurn' ? s.step.phase : s.step.t === 'transmission' ? 'transmission' : null;
+  const current = currentPhase(s);
   const supersAt = (loc: 'front' | 'infected' | 'productive') => (pid: PlayerId) =>
     liveSupers(s.players[pid]).filter((v) => v.location === loc).length;
 
   const aus = (k: FieldKey) => ((k === 'dcb' || k === 'dcl') && !hatDendriten(s)) || (k === 'transmitted' && !hatTransmission(s));
-  const field = (k: FieldKey, area: string, title: string, children?: React.ReactNode, big = false) => (
-    <div className={`field ${big ? 'big' : ''} ${aus(k) ? 'aus' : ''}`} style={{ gridArea: area }} onClick={() => onHint(k)}>
+  const field = (k: FieldKey, area: string, title: string, children?: React.ReactNode, big = false, leer = false) => (
+    <div className={`field ${big ? 'big' : ''} ${aus(k) ? 'aus' : ''} ${leer && !aus(k) ? 'leer' : ''}`} style={{ gridArea: area }} onClick={() => onHint(k)}>
       {ART[k] && <div className="art" style={{ backgroundImage: `url(${ART[k]})` }} />}
       <h3>{title}</h3>
       {children}
@@ -69,7 +99,7 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
   );
   const panel = (k: FieldKey, area: string, title: string, children: React.ReactNode, blocked?: string) => (
     <div
-      className={`field panel ${current === k ? 'chosen' : ''} ${blocked ? 'blocked' : ''}`}
+      className={`field panel ${current === k ? 'chosen' : current ? 'dim' : ''} ${blocked ? 'blocked' : ''}`}
       data-block={blocked}
       style={{ gridArea: area }}
       onClick={() => onHint(k)}
@@ -79,51 +109,67 @@ export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => vo
     </div>
   );
 
+  const total = (get: (pid: PlayerId) => number) => s.players.reduce((n, p) => n + get(p.id), 0);
+  const supersTotal = (loc: 'front' | 'infected' | 'productive') => total(supersAt(loc));
+  const P = s.players;
+
+  // The board shows only the state; the exact rules appear when a field is tapped (HINTS)
+  // and in the controls when the phase is played.
+  // the life cycle of the virus as arrows between the fields; the arrows of the phase being played light up
+  const arrow = (area: string, pos: 'top' | 'bottom' | 'left' | 'right' | 'corner', phase: PhaseName, label: React.ReactNode, key: string) => (
+    <span key={key} className={`flow ${pos} ${current === phase ? 'on' : ''}`} style={{ gridArea: area }}>{label}</span>
+  );
+  const house = <img className="flow-ico" src="img/virus_icon.webp" alt="viruses in the house" />;
+  const dend = hatDendriten(s), trans = hatTransmission(s);
+
   return (
-    <div className="board">
-      {field('dcb', 'dcb', 'Dendritic cells in blood', <Tokens s={s} get={(i) => s.players[i].dcBlood} />)}
-      {panel('attack', 'attack', 'Attack',
-        <>
-          <div className="rules"><b>1·3·6·10</b> viruses → <b>13·10·6·3+</b><br />🎬 +3 · ⓜ +1{hatDendriten(s) ? ' · or use dendritic cells' : ''}</div>
-          <Bubbles s={s} bubble="attack" />
-        </>, hasActive(s, 'rti') ? 'Reverse-Transcriptase Inhibitor: −5' : undefined)}
+    <div className="board" style={LAYOUT[current ?? 'none']}>
+      {field('dcb', 'dcb', 'Dendritic cells in blood', <Tokens s={s} get={(i) => P[i].dcBlood} />, false,
+        total((i) => P[i].dcBlood) === 0)}
+      {panel('attack', 'attack', 'Attack', <Bubbles s={s} bubble="attack" />,
+        hasActive(s, 'rti') ? 'Reverse-Transcriptase Inhibitor: −5' : undefined)}
       {field('prod', 'prod', 'Productive T-Cells',
-        <Tokens s={s} get={(i) => s.players[i].productive} supers={supersAt('productive')} />, true)}
+        <Tokens s={s} get={(i) => P[i].productive} supers={supersAt('productive')} />, true,
+        total((i) => P[i].productive) + supersTotal('productive') === 0)}
       {panel('production', 'production', 'Production',
-        <>
-          <div className="prodtable">
-            <span>roll</span><span>viruses</span>
-            <span>≤0</span><span>0</span><span>1–3</span><span>4</span><span>4–6</span><span>5</span><span>7–9</span><span>6</span>
-            <span>10–12</span><span>7</span><span>13–15</span><span>8</span><span>16–18</span><span>9</span><span>≥19</span><span>10</span>
-          </div>
-          <div className="rules">🎬 best of 2 · ⓜ +2</div>
-          <Bubbles s={s} bubble="production" />
-        </>, hasActive(s, 'protease') ? 'Protease Inhibitor: −10' : undefined)}
-      {field('dcl', 'dcl', 'Dendritic cells in lymph node',
-        <><div className="rules" style={{ position: 'relative', padding: '0 7px', fontSize: 11 }}>attack with 2 → infect on 8+</div>
-          <Tokens s={s} get={(i) => s.players[i].dcLymph} /></>)}
+        <>{current === 'production' && <ProdTable />}<Bubbles s={s} bubble="production" /></>,
+        hasActive(s, 'protease') ? 'Protease Inhibitor: −10' : undefined)}
+      {field('dcl', 'dcl', 'Dendritic cells in lymph node', <Tokens s={s} get={(i) => P[i].dcLymph} />, false,
+        total((i) => P[i].dcLymph) === 0)}
       {field('infected', 'infected', 'Infected T-Cells',
-        <Tokens s={s} get={(i) => s.players[i].infected} supers={supersAt('infected')} />, true)}
+        <Tokens s={s} get={(i) => P[i].infected} supers={supersAt('infected')} />, true,
+        total((i) => P[i].infected) + supersTotal('infected') === 0)}
       {panel('transition', 'transition', 'Transition',
         <>
           <div className="tnums">
-            {s.players.map((p) => (
-              <div key={p.id} className="tnum" style={{ background: p.color }} title={`${p.name}'s transition number`}>{p.transitionNumber || '?'}</div>
+            {P.map((p) => (
+              <div key={p.id} className="tnum" style={{ background: p.color }}
+                title={`${p.name}: below ${transitionRange(p).lo} productive, above ${transitionRange(p).hi} latent, in between free choice`}>
+                {transitionRange(p).label}
+              </div>
             ))}
           </div>
-          <div className="rules">&lt; productive · &gt; latent · 🎬 reroll · ⓜ ±1</div>
           <Bubbles s={s} bubble="transition" />
         </>)}
-      {panel('transmission', 'transmission', 'Transmission',
-        <>
-          <div className="rules">secret auction to transmit 1 virus<br />🎬 bids last · ⓜ +1 on bid</div>
-          <Bubbles s={s} bubble="transmission" />
-        </>, !hatTransmission(s) ? 'not in Basic 2011' : hasActive(s, 'prep') ? 'Pre-Exposure Prophylaxis' : undefined)}
-      {field('transmitted', 'transmitted', 'Transmitted Viruses', <Tokens s={s} get={(i) => s.players[i].transmitted} />)}
-      {field('latent', 'latent', 'Latent T-Cells', <Tokens s={s} get={(i) => s.players[i].latent} />, true)}
-      {field('superv', 'superv', 'Super Viruses',
-        <><div className="rules" style={{ position: 'relative', padding: '0 7px', fontSize: 11 }}>5 viruses + 4ⓜ (🎬 3ⓜ)</div>
-          <Tokens s={s} get={() => 0} supers={supersAt('front')} /></>)}
+      {panel('transmission', 'transmission', 'Transmission', <Bubbles s={s} bubble="transmission" />,
+        !hatTransmission(s) ? 'not in Basic 2011' : hasActive(s, 'prep') ? 'Pre-Exposure Prophylaxis' : undefined)}
+      {field('transmitted', 'transmitted', 'Transmitted Viruses', <Tokens s={s} get={(i) => P[i].transmitted} />, false,
+        total((i) => P[i].transmitted) === 0)}
+      {field('latent', 'latent', 'Latent T-Cells', <Tokens s={s} get={(i) => P[i].latent} />, true,
+        total((i) => P[i].latent) === 0)}
+      {field('superv', 'superv', 'Super Viruses', <Tokens s={s} get={() => 0} supers={supersAt('front')} />, false,
+        supersTotal('front') === 0)}
+      {arrow('attack', 'left', 'attack', <>{house}→</>, 'h-att')}
+      {arrow('infected', 'top', 'attack', '↓', 'att-inf')}
+      {dend && arrow('dcl', 'top', 'attack', '↓', 'dcb-dcl')}
+      {dend && arrow('infected', 'left', 'attack', '→', 'dcl-inf')}
+      {arrow('transition', 'left', 'transition', '→', 'inf-tra')}
+      {arrow('prod', 'bottom', 'transition', <>↑<small>low</small></>, 'tra-prod')}
+      {arrow('latent', 'top', 'transition', <>↓<small>high</small></>, 'tra-lat')}
+      {arrow('prod', 'right', 'production', '→', 'prod-prd')}
+      {arrow('production', 'bottom', 'production', <>→{house}</>, 'prd-h')}
+      {trans && arrow('transmission', 'top', 'transmission', <>{house}↓</>, 'h-trm')}
+      {trans && arrow('transmitted', 'left', 'transmission', '→', 'trm-trd')}
     </div>
   );
 }

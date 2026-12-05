@@ -36,18 +36,7 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
 
   if (st.t === 'gameOver') return <p className="prompt">The game is over.</p>;
 
-  if (st.t === 'chooseTransitionNumber' && myTurn) {
-    return (
-      <div>
-        <p className="prompt">Choose your transition number<small>Higher → infected cells become productive more easily; lower → more latent cells (victory points).</small></p>
-        <div className="seg">
-          {Array.from({ length: 20 }, (_, i) => i + 1).map((n) => (
-            <button key={n} className="btn" style={{ minWidth: 38 }} onClick={() => act({ type: 'chooseTransitionNumber', n })}>{n}</button>
-          ))}
-        </div>
-      </div>
-    );
-  }
+  if (st.t === 'chooseTransitionNumber' && myTurn) return <ChooseTransitionNumber act={act} />;
 
   if (st.t === 'placeMutation' && myTurn) return <PlaceMutation s={s} me={me} act={act} />;
 
@@ -58,7 +47,7 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
       return (
         <div>
           <p className="prompt">You are the director 🎬<small>Play personal cards first if you like, then choose the phase. You get the director bonus.</small></p>
-          <div className="btn-row">
+          <div className="phase-grid">
             {phases.map((ph) => (
               <button key={ph} className="btn" disabled={phaseBlocked(s, ph)} onClick={() => act({ type: 'choosePhase', phase: ph })}>
                 {PHASE_LABEL[ph]}<small>{phaseBlocked(s, ph) ? 'blocked' : PHASE_HELP[ph]}</small>
@@ -180,6 +169,24 @@ export function Controls({ s, me, act }: { s: GameState; me: PlayerId; act: (a: 
   return <p className="prompt" style={{ color: 'var(--ink-soft)' }}>{names.length ? `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} thinking…` : '…'}</p>;
 }
 
+function ChooseTransitionNumber({ act }: { act: (a: Action) => void }) {
+  const [n, setN] = useState(10);
+  return (
+    <div>
+      <p className="prompt">Choose your transition number<small>Higher → infected cells become productive more easily; lower → more latent cells (victory points).</small></p>
+      <div className="tnum-pick">
+        <button className="btn" disabled={n <= 1} onClick={() => setN(n - 1)}>−</button>
+        <input type="range" min={1} max={20} value={n} onChange={(e) => setN(Number(e.target.value))} aria-label="Transition number" />
+        <button className="btn" disabled={n >= 20} onClick={() => setN(n + 1)}>+</button>
+        <span className="val">{n}</span>
+      </div>
+      <div className="sticky-foot">
+        <button className="btn primary" style={{ width: '100%' }} onClick={() => act({ type: 'chooseTransitionNumber', n })}>Take {n}</button>
+      </div>
+    </div>
+  );
+}
+
 function PlaceMutation({ s, me, act }: { s: GameState; me: PlayerId; act: (a: Action) => void }) {
   const p = s.players[me];
   const total = mutTotal(p);
@@ -195,14 +202,16 @@ function PlaceMutation({ s, me, act }: { s: GameState; me: PlayerId; act: (a: Ac
     <div>
       <p className="prompt">Place your {total} mutation points<small>They boost a phase until you move them again (after your next production).</small></p>
       {BUBBLES.map((b) => (
-        <div key={b} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '3px 0' }}>
+        <div key={b} className="mut-row">
           <span>{b[0].toUpperCase() + b.slice(1)} <small style={{ color: 'var(--ink-soft)' }}>{b === 'production' ? '+2 each' : b === 'transition' ? '±1 each' : '+1 each'}</small></span>
           <StepperInline v={alloc[b]} onChange={(v) => setAlloc({ ...alloc, [b]: v })} max={alloc[b] + total - sum} />
         </div>
       ))}
-      <button className="btn primary" style={{ width: '100%', marginTop: 6 }} disabled={sum !== total} onClick={() => act({ type: 'placeMutation', alloc })}>
-        {sum === total ? 'Confirm' : `${total - sum} left to place`}
-      </button>
+      <div className="sticky-foot">
+        <button className="btn primary" style={{ width: '100%' }} disabled={sum !== total} onClick={() => act({ type: 'placeMutation', alloc })}>
+          {sum === total ? 'Confirm' : `${total - sum} left to place`}
+        </button>
+      </div>
     </div>
   );
 }

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { applyAction, hasPlayableCard, newGame, PHASE_LABEL, RuleError, victoryPoints, waitingOn, mutTotal, liveSupers } from './engine/engine';
+import { applyAction, hasPlayableCard, newGame, RuleError, victoryPoints, waitingOn, canApply, liveSupers } from './engine/engine';
 import { nextNeuralBotMove, neuralTop, type MLPWeights, OBS_SIZE_1, OBS_SIZE_2, N_ACTIONS_1, N_ACTIONS_2 } from './engine/rl';
 import { neueAufzeichnung, type Aufzeichnung } from './engine/replay';
 import { varianteOf } from './engine/engine';
 import { type Variante } from './engine/types';
 import { CARD_DEFS } from './engine/cards';
 import type { Action, Card, CardKind, GameState, LogEntry } from './engine/types';
-import { Board, HINTS, type FieldKey } from './ui/Board';
+import { Board, HINTS, ProdTable, type FieldKey } from './ui/Board';
+import { EventFeed, PhaseBar, Scoreboard } from './ui/Hud';
+import { CardsDecision, DirectorDecision, MiniBoard, MutationDecision } from './ui/Decision';
+import { initial } from './ui/Sym';
 import { Controls } from './ui/Controls';
 import { CardModal, CardView } from './ui/CardModal';
 import { DiceOverlay } from './ui/Dice';
@@ -37,6 +40,24 @@ function herunterladen(name: string, daten: unknown) {
 const stempel = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 const load = <T,>(k: string): T | null => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) as T : null; } catch { return null; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
+/** Ask for fullscreen (needs a user gesture). */
+function vollbild() { void document.documentElement.requestFullscreen?.().catch(() => {}); }
+/** Phones and tablets: go fullscreen automatically when the game starts. */
+const istTouch = () => window.matchMedia?.('(pointer: coarse)').matches ?? false;
+
+/**
+ * In the production phase there is usually one action and the only alternative to producing is doing nothing,
+ * which never helps. Returns the move to make automatically, or null when the player has a real choice
+ * (director bonus: focus on mutation / best of two; a super virus in the productive cells).
+ */
+function autoProduction(s: GameState, me: number): Action | null {
+  const st = s.step;
+  if (st.t !== 'phaseTurn' || st.phase !== 'production' || !waitingOn(s).includes(me)) return null;
+  if (me === s.director || st.bonusUsers.includes(me)) return null;
+  if (liveSupers(s.players[me]).some((v) => v.location === 'productive')) return null;
+  return canApply(s, me, { type: 'produce' }) ? { type: 'produce' } : { type: 'endTurn' };
+}
+
 const DELAY = { slow: 1500, normal: 900, fast: 380 };
 
 type Screen = 'start' | 'dedication' | 'setup' | 'game';
@@ -51,6 +72,7 @@ export default function App() {
   const [infoCard, setInfoCard] = useState<CardKind | null>(null);
   const [showLog, setShowLog] = useState(false);
   const [rules, setRules] = useState(false);
+  const [menuOffen, setMenuOffen] = useState(false);
   const [dice, setDice] = useState<{ entry: LogEntry; until: number } | null>(null);
   const [ticker, setTicker] = useState<LogEntry | null>(null);
   const [error, setError] = useState('');
@@ -154,6 +176,13 @@ export default function App() {
         const t = setTimeout(() => { if (gameRef.current === game) setGame(ausfuehren(game, me, { type: 'pass' })); }, 250);
         return () => clearTimeout(t);
       }
+      // production without a real choice (no director bonus, no super virus): produce automatically
+      const auto = autoProduction(game, me);
+      if (auto) {
+        const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
+        const t = setTimeout(() => { if (gameRef.current === game) setGame(ausfuehren(game, me, auto)); }, wait);
+        return () => clearTimeout(t);
+      }
       return;
     }
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
@@ -193,6 +222,7 @@ export default function App() {
     lastN.current = g.log.at(-1)?.n ?? 0;
     setGame(g);
     setScreen('game');
+    if (istTouch()) vollbild();
   };
 
   // ---------------- screens
@@ -203,7 +233,7 @@ export default function App() {
       <>
         <StartScreen
           canContinue={!!game && game.step.t !== 'gameOver'}
-          onContinue={() => setScreen('game')}
+          onContinue={() => { setScreen('game'); if (istTouch()) vollbild(); }}
           onNew={() => setScreen('setup')}
           onDedication={() => setScreen('dedication')}
           onPhotos={() => setPhotos(true)}
@@ -231,27 +261,37 @@ export default function App() {
   const s = game;
   const p = s.players[me];
   const st = s.step;
-  const phaseInfo = st.t === 'phaseTurn' ? PHASE_LABEL[st.phase] : st.t === 'transmission' ? 'Transmission' : st.t === 'cardWindow' ? 'Personal cards' : '';
   const reactionForMe = st.t === 'reaction' && waitingOn(s).includes(me);
-  const activeOn = (pid: number) => s.active.filter((a) => a.holder === pid || (a.owner === pid && a.card.kind === 'directorBonus'));
+  // decisions of the human that get their own view (the full board shrinks to a table)
+  const decision = st.t === 'placeMutation' && waitingOn(s).includes(me) ? 'mutation'
+    : st.t === 'cardWindow' && s.director === me ? 'director'
+    : st.t === 'cardWindow' && !st.humanReady.includes(me) && hasPlayableCard(s, me) ? 'cards'
+    : null;
 
   return (
     <div className="app">
       <div className="topbar">
-        <span className="title">Viria</span>
-        <span className="info">{VARIANTEN_INFO[varianteOf(s)].titel} · Round {s.round} · 🎬 {s.players[s.director].name}{phaseInfo ? ` · ${phaseInfo}` : ''} · first to {s.settings.targetVP} VP</span>
-        <button className="iconbtn" title="Write a note (saved with this game situation)" onClick={() => setNotizOffen(true)}>📝</button>
-        <button className="iconbtn" title="Show what the bot thinks" style={{ opacity: prefs.gedanken ? 1 : 0.45 }}
-          onClick={() => { setPrefs({ ...prefs, gedanken: !prefs.gedanken }); setGedanke(null); }}>🧠</button>
+        <PhaseBar s={s} />
         <button className="iconbtn" title="Game log" onClick={() => setShowLog(true)}>📜</button>
-        <button className="iconbtn" title="Sound" onClick={() => setPrefs({ ...prefs, sound: !prefs.sound })}>{prefs.sound ? '🔊' : '🔇'}</button>
-        <button className="iconbtn" title="Fullscreen" onClick={() => { void document.documentElement.requestFullscreen?.().catch(() => {}); }}>⛶</button>
-        <button className="iconbtn" title="Menu" onClick={() => setScreen('start')}>☰</button>
+        <button className="iconbtn" title="Menu" onClick={() => setMenuOffen(true)}>☰</button>
       </div>
-      <div className="main">
-        <div style={{ position: 'relative', minHeight: 0, display: 'grid' }}>
+      <div className={`main ${decision ? 'focus' : ''}`}>
+        <div className="left">
+          <Scoreboard s={s} me={me} onInfo={setInfoCard} />
+          <EventFeed s={s} onOpen={() => setShowLog(true)} />
+        </div>
+        {decision && (
+          <div className="decision-area">
+            <MiniBoard s={s} me={me} />
+            {decision === 'mutation' && <MutationDecision s={s} me={me} act={act} />}
+            {decision === 'director' && <DirectorDecision s={s} me={me} act={act} onCard={setCardOpen} />}
+            {decision === 'cards' && <CardsDecision s={s} me={me} act={act} onCard={setCardOpen} />}
+            <div className="error">{error}</div>
+          </div>
+        )}
+        {!decision && <div style={{ position: 'relative', minHeight: 0, display: 'grid' }}>
           <Board s={s} onHint={setHint} />
-          {ticker && !dice && <div className="ticker" key={ticker.n}>{ticker.text}</div>}
+          {ticker && ticker.n < 0 && !dice && <div className="ticker" key={ticker.n}>{ticker.text}</div>}
           {prefs.gedanken && (
             <div className="gedanke">
               {!brain && <span>🧠 Bot thoughts need a neural opponent.</span>}
@@ -269,66 +309,30 @@ export default function App() {
               )}
             </div>
           )}
-        </div>
-        <div className="side">
-          <div className="section">
-            <div className="me">
-              <div className="house" style={{ background: p.color }} title="Viruses in your house (hidden from others)">{p.house}</div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                  <b>{p.name}{s.director === me ? ' 🎬' : ''}</b>
-                  <span className="vp">{victoryPoints(s, me)} / {s.settings.targetVP} VP</span>
-                </div>
-                <div className="stats">
-                  <span>ⓜ <b>{mutTotal(p)}</b></span>
-                  <span>T# <b>{p.transitionNumber || '–'}</b></span>
-                  <span>★ <b>{liveSupers(p).length}</b></span>
-                  <span>bag <b>{35 - (p.house + p.dcBlood + p.dcLymph + p.infected + p.productive + p.latent + p.transmitted + p.superViruses.length)}</b></span>
-                </div>
+        </div>}
+        {!decision && <div className="side">
+          {p.hand.length > 0 && (
+            <div className="section">
+              <div className="hand-cards">
+                {p.hand.map((c) => (
+                  <button key={c.id} className={`mini-card ${st.t === 'cardWindow' ? 'playable' : ''}`} onClick={() => setCardOpen(c)}>
+                    <span className="k">personal card</span>
+                    <span>{CARD_DEFS[c.kind].title}</span>
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="chips">
-              {activeOn(me).map((a) => (
-                <span key={a.card.id} className={`chip ${['negAttack', 'negProduction', 'removeSuper'].includes(a.card.kind) ? 'bad' : ''}`} onClick={() => setInfoCard(a.card.kind)}>
-                  {CARD_DEFS[a.card.kind].title}{a.bonusTokens !== undefined ? ` (${a.bonusTokens})` : ''}
-                </span>
-              ))}
-            </div>
-            <div className="hand-cards">
-              {p.hand.length === 0 && <span style={{ color: 'var(--ink-soft)', fontSize: 11.5 }}>No cards yet — you draw one as director.</span>}
-              {p.hand.map((c) => (
-                <button key={c.id} className={`mini-card ${st.t === 'cardWindow' ? 'playable' : ''}`} onClick={() => setCardOpen(c)}>
-                  <span className="k">personal card</span>
-                  <span>{CARD_DEFS[c.kind].title}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
           <div className="section scroll">
             <Controls s={s} me={me} act={act} />
             <div className="error">{error}</div>
           </div>
-          <div className="section opps">
-            {s.players.filter((q) => q.id !== me).map((q) => (
-              <div key={q.id} className={`opp ${s.director === q.id ? 'director' : ''}`}>
-                <span className="dot" style={{ background: q.color }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-                    <span className="name">{q.name}</span>
-                    <span className="stats"><span>🂠 {q.hand.length}</span><span>ⓜ {mutTotal(q)}</span><span>★ {liveSupers(q).length}</span></span>
-                    <span className="vp" style={{ fontSize: 15 }}>{victoryPoints(s, q.id)} VP</span>
-                  </div>
-                  <div className="chips">
-                    {activeOn(q.id).map((a) => <span key={a.card.id} className="chip" onClick={() => setInfoCard(a.card.kind)}>{CARD_DEFS[a.card.kind].title}</span>)}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        </div>}
       </div>
 
-      {dice && <DiceOverlay dice={dice.entry.dice!} text={dice.entry.text} color={dice.entry.player !== undefined ? s.players[dice.entry.player].color : undefined} />}
+      {dice && <DiceOverlay dice={dice.entry.dice!} text={dice.entry.text} sym={dice.entry.sym}
+        who={dice.entry.player !== undefined ? initial(s.players[dice.entry.player].name) : undefined}
+        color={dice.entry.player !== undefined ? s.players[dice.entry.player].color : undefined} />}
 
       {reactionForMe && !dice && <ReactionModal s={s} me={me} act={act} onInfo={setInfoCard} />}
 
@@ -350,6 +354,7 @@ export default function App() {
             <button className="close" onClick={() => setHint(null)}>×</button>
             <h2>{HINTS[hint].title}</h2>
             <p>{HINTS[hint].text}</p>
+            {hint === 'production' && <ProdTable />}
           </div>
         </div>
       )}
@@ -385,6 +390,29 @@ export default function App() {
           </div>
         </div>
       )}
+      {menuOffen && (
+        <div className="overlay" onClick={() => setMenuOffen(false)}>
+          <div className="modal" style={{ width: 300 }} onClick={(e) => e.stopPropagation()}>
+            <button className="close" onClick={() => setMenuOffen(false)}>×</button>
+            <h2>Menu</h2>
+            <p style={{ fontSize: 12, color: 'var(--ink-soft)', margin: '0 0 8px' }}>{VARIANTEN_INFO[varianteOf(s)].titel} · first to {s.settings.targetVP} VP</p>
+            <div className="menu-list">
+              <button className="btn" onClick={() => { setMenuOffen(false); setRules(true); }}>How to play</button>
+              <button className="btn" onClick={() => setPrefs({ ...prefs, sound: !prefs.sound })}>{prefs.sound ? '🔊 Sound on' : '🔇 Sound off'}</button>
+              <button className="btn" onClick={() => setPrefs({ ...prefs, speed: prefs.speed === 'slow' ? 'normal' : prefs.speed === 'normal' ? 'fast' : 'slow' })}>
+                Bot speed: {prefs.speed}
+              </button>
+              <button className="btn" onClick={() => { setMenuOffen(false); vollbild(); }}>⛶ Fullscreen</button>
+              <div className="menu-sep">Test helpers</div>
+              <button className="btn" onClick={() => { setMenuOffen(false); setNotizOffen(true); }}>📝 Write a note</button>
+              <button className="btn" onClick={() => { setPrefs({ ...prefs, gedanken: !prefs.gedanken }); setGedanke(null); }}>
+                🧠 Bot thoughts: {prefs.gedanken ? 'on' : 'off'}
+              </button>
+              <button className="btn primary" onClick={() => { setMenuOffen(false); setScreen('start'); }}>Main menu</button>
+            </div>
+          </div>
+        </div>
+      )}
       {notizOffen && (
         <div className="overlay" onClick={() => setNotizOffen(false)}>
           <div className="modal" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
@@ -403,6 +431,7 @@ export default function App() {
           </div>
         </div>
       )}
+      {rules && <RulesModal onClose={() => setRules(false)} />}
       <Rotate />
     </div>
   );

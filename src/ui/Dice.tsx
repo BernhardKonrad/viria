@@ -1,3 +1,6 @@
+import type { Sym } from '../engine/types';
+import { SymLine } from './Sym';
+
 export function D20({ value, color = '#2b2230' }: { value: number; color?: string }) {
   // flat icosahedron silhouette
   const pts = '32,2 60,18 60,46 32,62 4,46 4,18';
@@ -11,13 +14,18 @@ export function D20({ value, color = '#2b2230' }: { value: number; color?: strin
   );
 }
 
-export function DiceOverlay({ dice, text, color }: { dice: number[]; text: string; color?: string }) {
+export function DiceOverlay({ dice, text, color, sym, who }: { dice: number[]; text: string; color?: string; sym?: Sym[]; who?: string }) {
   const shown = dice.slice(0, 8);
   return (
     <div className="dice-overlay">
       <div className="dice-box">
         <div className="dice-row">{shown.map((d, i) => <D20 key={i} value={d} color={color} />)}</div>
-        <div className="dice-text">{text}</div>
+        {sym ? (
+          <>
+            <div className="dice-sym">{who && <span className="ptag big" style={{ background: color }}>{who}</span>}<SymLine sym={sym} color={color} /></div>
+            <div className="dice-text small">{text}</div>
+          </>
+        ) : <div className="dice-text">{text}</div>}
       </div>
     </div>
   );

@@ -260,7 +260,7 @@ function checkWin(s: GameState) {
   for (const pid of seatOrder(s, s.director)) {
     if (victoryPoints(s, pid) >= s.settings.targetVP) {
       s.step = { t: 'gameOver', winner: pid };
-      log(s, `${nm(s, pid)} reaches ${s.settings.targetVP} victory points and wins!`, { player: pid, kind: 'win' });
+      log(s, `${nm(s, pid)} reaches ${s.settings.targetVP} victory points and wins!`, { player: pid, kind: 'win', sym: [{ i: 'win' }, `${s.settings.targetVP} VP`] });
       return;
     }
   }
@@ -277,7 +277,7 @@ function dispatch(s: GameState, pid: PlayerId, a: Action) {
       if (a.type !== 'chooseTransitionNumber') return;
       if (!Number.isInteger(a.n) || a.n < 1 || a.n > 20) fail('Transition number must be 1–20');
       me.transitionNumber = a.n;
-      log(s, `${me.name} chooses transition number ${a.n}.`, { player: pid });
+      log(s, `${me.name} chooses transition number ${a.n}.`, { player: pid, sym: [{ i: 'infected' }, `T ${a.n}`] });
       st.idx++;
       if (st.idx >= st.order.length) s.step = { t: 'placeMutation', order: seatOrder(s, 0), idx: 0, reason: 'setup' };
       return;
@@ -292,7 +292,8 @@ function dispatch(s: GameState, pid: PlayerId, a: Action) {
       if (sum !== total) fail(`Place exactly ${total} mutation points`);
       me.mutation = { ...a.alloc };
       me.mutationPending = 0;
-      log(s, `${me.name} places mutation points: ${BUBBLES.filter((b) => a.alloc[b]).map((b) => `${a.alloc[b]}× ${b}`).join(', ') || 'none'}.`, { player: pid });
+      log(s, `${me.name} places mutation points: ${BUBBLES.filter((b) => a.alloc[b]).map((b) => `${a.alloc[b]}× ${b}`).join(', ') || 'none'}.`,
+        { player: pid, sym: [{ i: 'mutation' }, BUBBLES.filter((b) => a.alloc[b]).map((b) => `${PHASE_LABEL[b]} ${a.alloc[b]}`).join(' · ') || '–'] });
       st.idx++;
       if (st.idx >= st.order.length) {
         if (st.reason === 'setup') startDirectorTurn(s, 0, true);
@@ -392,7 +393,7 @@ function startDirectorTurn(s: GameState, director: PlayerId, first = false) {
     }
   }
   if (stillstand(s)) return;
-  log(s, `${nm(s, director)} is the director.`, { player: director, kind: 'phase' });
+  log(s, `${nm(s, director)} is the director.`, { player: director, kind: 'phase', sym: [{ i: 'director' }] });
   directorDraw(s);
 }
 
@@ -401,7 +402,7 @@ function directorDraw(s: GameState) {
   const d = s.director;
   if (!card) { s.step = { t: 'cardWindow', humanReady: [] }; return; }
   if (CARD_DEFS[card.kind].treatment) {
-    log(s, `${nm(s, d)} draws a treatment: ${CARD_DEFS[card.kind].title}!`, { player: d, kind: 'bad' });
+    log(s, `${nm(s, d)} draws a treatment: ${CARD_DEFS[card.kind].title}!`, { player: d, kind: 'bad', sym: [{ i: 'treatment' }, CARD_DEFS[card.kind].title] });
     s.drawAgain = true;
     s.resume = { t: 'cardWindow', humanReady: [] };
     s.stack = [{ card, player: d, args: {} }];
@@ -409,7 +410,7 @@ function directorDraw(s: GameState) {
     return;
   }
   s.players[d].hand.push(card);
-  log(s, `${nm(s, d)} draws a personal card.`, { player: d });
+  log(s, `${nm(s, d)} draws a personal card.`, { player: d, sym: [{ i: 'card', n: '+1' }] });
   s.step = { t: 'cardWindow', humanReady: [] };
 }
 
@@ -492,7 +493,8 @@ function playCard(s: GameState, pid: PlayerId, cardId: number, args: CardArgs) {
     me.house -= c.viruses;
     entry.paid = { viruses: c.viruses, mutation: payMutation(me, c.mutation) };
   }
-  log(s, `${me.name} plays ${CARD_DEFS[card!.kind].title}${describeArgs(s, card!.kind, args)}.`, { player: pid, kind: 'card' });
+  log(s, `${me.name} plays ${CARD_DEFS[card!.kind].title}${describeArgs(s, card!.kind, args)}.`,
+    { player: pid, kind: 'card', sym: [{ i: 'card' }, `${CARD_DEFS[card!.kind].title}${describeArgs(s, card!.kind, args)}`] });
   s.resume = s.step;
   s.stack = [entry];
   startReaction(s);
@@ -596,9 +598,9 @@ function resolveCard(s: GameState, e: StackEntry) {
         if (p.latent === 0) continue;
         if (isResistant(s, p.id, 'latent')) { log(s, `${p.name}'s latent cells are resistant.`, { player: p.id }); continue; }
         const r = d20(s);
-        if (r <= 4) { p.latent--; log(s, `${p.name} rolls ${r}: a Latent T-cell dies.`, { player: p.id, dice: [r], kind: 'dice' }); }
-        else if (r <= 16) { p.latent--; p.productive++; log(s, `${p.name} rolls ${r}: a Latent T-cell becomes productive.`, { player: p.id, dice: [r], kind: 'dice' }); }
-        else log(s, `${p.name} rolls ${r}: the Latent T-cell stays.`, { player: p.id, dice: [r], kind: 'dice' });
+        if (r <= 4) { p.latent--; log(s, `${p.name} rolls ${r}: a Latent T-cell dies.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'latent', n: '−1' }] }); }
+        else if (r <= 16) { p.latent--; p.productive++; log(s, `${p.name} rolls ${r}: a Latent T-cell becomes productive.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'latent' }, '→', { i: 'productive' }] }); }
+        else log(s, `${p.name} rolls ${r}: the Latent T-cell stays.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'latent' }, { i: 'ok' }] });
       }
       discard();
       break;
@@ -606,8 +608,8 @@ function resolveCard(s: GameState, e: StackEntry) {
       for (const p of s.players) {
         if (p.productive === 0) continue;
         const r = d20(s);
-        if (r <= 13) { p.productive--; log(s, `${p.name} rolls ${r}: a Productive T-cell is killed.`, { player: p.id, dice: [r], kind: 'dice' }); }
-        else log(s, `${p.name} rolls ${r}: the Productive T-cell survives.`, { player: p.id, dice: [r], kind: 'dice' });
+        if (r <= 13) { p.productive--; log(s, `${p.name} rolls ${r}: a Productive T-cell is killed.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'productive', n: '−1' }] }); }
+        else log(s, `${p.name} rolls ${r}: the Productive T-cell survives.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'productive' }, { i: 'ok' }] });
       }
       discard();
       break;
@@ -615,8 +617,8 @@ function resolveCard(s: GameState, e: StackEntry) {
       for (const p of s.players) {
         if (p.transmitted === 0) continue;
         const r = d20(s);
-        if (r <= 8) { p.transmitted--; log(s, `${p.name} rolls ${r}: a Transmitted Virus is removed.`, { player: p.id, dice: [r], kind: 'dice' }); }
-        else log(s, `${p.name} rolls ${r}: the Transmitted Virus stays.`, { player: p.id, dice: [r], kind: 'dice' });
+        if (r <= 8) { p.transmitted--; log(s, `${p.name} rolls ${r}: a Transmitted Virus is removed.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'transmitted', n: '−1' }] }); }
+        else log(s, `${p.name} rolls ${r}: the Transmitted Virus stays.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'die', n: r }, { i: 'transmitted' }, { i: 'ok' }] });
       }
       discard();
       break;
@@ -740,7 +742,7 @@ function choosePhase(s: GameState, phase: PhaseName) {
   if (phase === 'transmission' && !hatTransmission(s)) fail('There is no transmission in this variant');
   if (phaseBlocked(s, phase)) fail('Transmission is blocked by Pre-Exposure Prophylaxis');
   s.lastPhase = phase;
-  log(s, `${nm(s, s.director)} chooses the ${PHASE_LABEL[phase]} phase.`, { player: s.director, kind: 'phase' });
+  log(s, `${nm(s, s.director)} chooses the ${PHASE_LABEL[phase]} phase.`, { player: s.director, kind: 'phase', sym: [{ i: 'director' }, '→', PHASE_LABEL[phase]] });
   if (phase !== 'transmission') {
     const order = seatOrder(s, s.director).filter((id) =>
       id !== s.director && s.active.some((c) => c.card.kind === 'directorBonus' && c.owner === id && (c.bonusTokens ?? 0) > 0));
@@ -842,8 +844,10 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         st.didMain = true;
         if (total >= ATTACK_NEED[a.size]) {
           p.infected++; // one of the attacking viruses becomes the infected T-cell
-          log(s, `${p.name} attacks with ${a.size}: rolls ${r} (=${total}) — a T-cell is infected!`, { player: p.id, dice: [r], kind: 'dice' });
-        } else log(s, `${p.name} attacks with ${a.size}: rolls ${r} (=${total}, needs ${ATTACK_NEED[a.size]}) — fails.`, { player: p.id, dice: [r], kind: 'dice' });
+          log(s, `${p.name} attacks with ${a.size}: rolls ${r} (=${total}) — a T-cell is infected!`,
+            { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'virus', n: a.size }, { i: 'die', n: r }, `${total} ≥ ${ATTACK_NEED[a.size]}`, '→', { i: 'infected', n: '+1' }] });
+        } else log(s, `${p.name} attacks with ${a.size}: rolls ${r} (=${total}, needs ${ATTACK_NEED[a.size]}) — fails.`,
+          { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'virus', n: a.size }, { i: 'die', n: r }, `${total} < ${ATTACK_NEED[a.size]}`, { i: 'fail' }] });
         return consumeAction(s);
       }
       if (a.type === 'attackLymph') {
@@ -859,7 +863,8 @@ function phaseAction(s: GameState, p: Player, a: Action) {
           if (r + mod >= LYMPH_NEED) { p.infected++; hits++; }
         }
         st.didMain = true;
-        log(s, `${p.name} attacks from the lymph node: rolls ${dice.join(', ')} (${mod >= 0 ? '+' : ''}${mod}) — ${hits} T-cell${hits === 1 ? '' : 's'} infected.`, { player: p.id, dice, kind: 'dice' });
+        log(s, `${p.name} attacks from the lymph node: rolls ${dice.join(', ')} (${mod >= 0 ? '+' : ''}${mod}) — ${hits} T-cell${hits === 1 ? '' : 's'} infected.`,
+          { player: p.id, dice, kind: 'dice', sym: [{ i: 'lymph' }, ...dice.map((d) => ({ i: 'die' as const, n: d })), '→', hits ? { i: 'infected', n: `+${hits}` } : { i: 'fail' }] });
         return consumeAction(s, free);
       }
       if (a.type === 'loadDC') {
@@ -868,7 +873,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         if (![4, 8, 12].includes(a.amount) || (a.amount === 12 && !dir)) fail('Load 4 or 8 (director: 12)');
         if (p.house < a.amount) fail('Not enough viruses in your house');
         p.house -= a.amount; p.dcBlood += a.amount;
-        log(s, `${p.name} loads ${a.amount} viruses onto a dendritic cell.`, { player: p.id });
+        log(s, `${p.name} loads ${a.amount} viruses onto a dendritic cell.`, { player: p.id, sym: [{ i: 'virus', n: a.amount }, '→', { i: 'dc' }] });
         return consumeAction(s);
       }
       if (a.type === 'moveDC') {
@@ -877,14 +882,14 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         const half = Math.floor(p.dcBlood / 2);
         const toLymph = Math.min(p.dcBlood, half + (dir ? 2 : 0));
         p.dcLymph += toLymph; p.house += p.dcBlood - toLymph; p.dcBlood = 0;
-        log(s, `${p.name}'s dendritic cell reaches the lymph node with ${toLymph} viruses.`, { player: p.id });
+        log(s, `${p.name}'s dendritic cell reaches the lymph node with ${toLymph} viruses.`, { player: p.id, sym: [{ i: 'dc' }, '→', { i: 'lymph' }, { i: 'virus', n: toLymph }] });
         return consumeAction(s);
       }
       if (a.type === 'moveSuper') {
         const sv = superAt(p, 'front')[0];
         if (!sv) fail('No super virus in front of you');
         sv.location = 'infected';
-        log(s, `${p.name} moves a super virus to the Infected T-cells.`, { player: p.id });
+        log(s, `${p.name} moves a super virus to the Infected T-cells.`, { player: p.id, sym: [{ i: 'super' }, '→', { i: 'infected' }] });
         return consumeAction(s);
       }
       return fail('Not possible in the attack phase');
@@ -895,7 +900,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         p.infected--;
         p[to]++;
         st.pendingRoll = null;
-        log(s, `${p.name}'s Infected T-cell becomes ${to}.`, { player: p.id });
+        log(s, `${p.name}'s Infected T-cell becomes ${to}.`, { player: p.id, sym: [{ i: 'infected' }, '→', { i: to, n: '+1' }] });
         consumeAction(s);
       };
       const outcome = (r: number): ('productive' | 'latent')[] => {
@@ -909,7 +914,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         if (p.infected === 0) fail('No Infected T-cell');
         const r = d20(s);
         const opts = outcome(r);
-        log(s, `${p.name} rolls ${r} for transition (number ${p.transitionNumber}).`, { player: p.id, dice: [r], kind: 'dice' });
+        log(s, `${p.name} rolls ${r} for transition (number ${p.transitionNumber}).`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'infected' }, { i: 'die', n: r }] });
         if (opts.length === 1 && !dir) return apply(opts[0]);
         st.pendingRoll = { roll: r, rerolled: false, options: opts };
         return;
@@ -918,7 +923,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         if (!st.pendingRoll || !dir || st.pendingRoll.rerolled) fail('No reroll available');
         const r = d20(s);
         const opts = outcome(r);
-        log(s, `${p.name} rolls again: ${r}.`, { player: p.id, dice: [r], kind: 'dice' });
+        log(s, `${p.name} rolls again: ${r}.`, { player: p.id, dice: [r], kind: 'dice', sym: [{ i: 'infected' }, '↻', { i: 'die', n: r }] });
         if (opts.length === 1) return apply(opts[0]);
         st.pendingRoll = { roll: r, rerolled: true, options: opts };
         return;
@@ -932,7 +937,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         const sv = superAt(p, 'infected')[0];
         if (!sv) fail('No super virus in the Infected T-cells');
         sv.location = 'productive';
-        log(s, `${p.name} moves a super virus to the Productive T-cells.`, { player: p.id });
+        log(s, `${p.name} moves a super virus to the Productive T-cells.`, { player: p.id, sym: [{ i: 'super' }, '→', { i: 'productive' }] });
         return consumeAction(s);
       }
       return fail('Not possible in the transition phase');
@@ -950,7 +955,8 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         p.mutationPending++;
         st.didMain = true;
         if (!st.gainedMutation.includes(p.id)) st.gainedMutation.push(p.id);
-        log(s, `${p.name} produces: rolls ${rolls.join(' & ')} (=${total}) → ${n} new viruses, +1 mutation point. The T-cell dies.`, { player: p.id, dice: rolls, kind: 'dice' });
+        log(s, `${p.name} produces: rolls ${rolls.join(' & ')} (=${total}) → ${n} new viruses, +1 mutation point. The T-cell dies.`,
+          { player: p.id, dice: rolls, kind: 'dice', sym: [{ i: 'productive' }, ...rolls.map((d) => ({ i: 'die' as const, n: d })), `= ${total}`, '→', { i: 'virus', n: `+${n}` }, { i: 'mutation', n: '+1' }] });
         return consumeAction(s);
       }
       if (a.type === 'focusMutation') {
@@ -962,7 +968,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
         p.mutationPending += 3;
         st.didMain = true;
         if (!st.gainedMutation.includes(p.id)) st.gainedMutation.push(p.id);
-        log(s, `${p.name} focuses on mutation: +1 virus, +3 mutation points.`, { player: p.id });
+        log(s, `${p.name} focuses on mutation: +1 virus, +3 mutation points.`, { player: p.id, sym: [{ i: 'productive' }, '→', { i: 'virus', n: '+1' }, { i: 'mutation', n: '+3' }] });
         return consumeAction(s);
       }
       if (a.type === 'moveSuper') {
@@ -983,7 +989,7 @@ function phaseAction(s: GameState, p: Player, a: Action) {
       p.house -= c.viruses;
       payMutation(p, c.mutation);
       p.superViruses.push({ id: s.nextId++, location: 'front', removedUntilDirector: null });
-      log(s, `${p.name} builds a super virus! (+1 victory point)`, { player: p.id, kind: 'card' });
+      log(s, `${p.name} builds a super virus! (+1 victory point)`, { player: p.id, kind: 'card', sym: [{ i: 'super', n: '+1' }, '= +1 VP'] });
       return nextPlayerInPhase(s);
     }
   }
@@ -1042,7 +1048,7 @@ function transmissionAction(s: GameState, p: Player, a: Action) {
       const q = s.players[w.id];
       q.house -= w.amount;
       q.transmitted++;
-      log(s, `${q.name} transmits a virus to a new host! (+1 victory point)`, { player: q.id, kind: 'card' });
+      log(s, `${q.name} transmits a virus to a new host! (+1 victory point)`, { player: q.id, kind: 'card', sym: [{ i: 'transmitted', n: '+1' }, '= +1 VP'] });
     }
     if (!winners.length) log(s, 'Nobody transmits a virus.');
     if (!winners.some((w) => w.id === s.director) && st.auction === 1 && s.step.t === 'transmission') {

@@ -112,7 +112,16 @@ export interface LogEntry {
   player?: PlayerId;
   dice?: number[];          // dice shown (for animation)
   kind?: 'info' | 'dice' | 'card' | 'phase' | 'win' | 'bad';
+  /** Short symbolic form of the event for the UI (the text stays for the full log). */
+  sym?: Sym[];
 }
+
+/** Icons the UI can draw in a symbolic log line. */
+export type SymIcon =
+  | 'virus' | 'infected' | 'productive' | 'latent' | 'transmitted' | 'super' | 'mutation'
+  | 'dc' | 'lymph' | 'director' | 'card' | 'treatment' | 'die' | 'ok' | 'fail' | 'win';
+/** One piece of a symbolic log line: an icon (with an optional number) or plain text. */
+export type Sym = string | { i: SymIcon; n?: number | string };
 
 /**
  * Rule variants. minimal: no personal cards / treatments. basis2011: the simplified version from the
