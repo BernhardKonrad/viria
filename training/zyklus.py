@@ -89,6 +89,8 @@ def main():
     p.add_argument('--zyklen', type=int, default=0, help='hoechstens so viele Zyklen (0 = bis die Zeit um ist)')
     p.add_argument('--n-schritte', type=int, default=1, help='n-step-Ziel in allen Phasen (siehe train_nacht.py)')
     p.add_argument('--backend', choices=['numpy', 'torch'], default='numpy', help='Lernen in den Phasen (torch = GPU)')
+    p.add_argument('--puffer', type=int, default=0, help='Replay-Puffer je Phase (0 = Standard von train_nacht.py, 500.000)')
+    p.add_argument('--seed', type=int, help='Seed fuer alle Phasen (Zyklus z bekommt seed + z)')
     p.add_argument('--ohne-app-export', action='store_true', help='(ohne Wirkung, fuer kaggle_start.py)')
     a = p.parse_args()
 
@@ -138,6 +140,10 @@ def main():
                   '--prozesse', str(a.prozesse), '--envs', str(a.envs), '--neu',
                   '--lerner', 'zufall1', '--eps-start', '0.05', '--eps-spiele', '1', '--ohne-regel-bewertung', '--n-schritte', str(a.n_schritte),
                   '--backend', a.backend, *extra]
+        if a.puffer:
+            befehl += ['--puffer', str(a.puffer)]
+        if a.seed is not None:
+            befehl += ['--seed', str(a.seed + int(unter[1:]))]
         log(f'Phase {unter}: {minuten:.0f} min  ' + ' '.join(extra))
         r = subprocess.run(befehl, cwd=HIER)
         ziel = os.path.join(ordner, unter, 'bestes.json')

@@ -14,6 +14,7 @@ holen:    laedt bestes.json, verlauf.csv, log.txt, checkpoint.npz nach training/
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,8 @@ def einrichten(a):
 
 
 def starten(a):
+    if not re.fullmatch(r'[a-z0-9-]+', a.name):
+        sys.exit('Kaggle-Laufname nur aus Kleinbuchstaben, Ziffern und - (Unterstrich: Dataset wird nicht verknuepft, 06.12.2026)')
     u = benutzer()
     DATASET, KERNEL = namen(a.name)
     with tempfile.TemporaryDirectory() as tmp:
