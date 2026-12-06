@@ -33,7 +33,7 @@ import type { Action, GameState, PlayerId, Variante } from '../src/engine/types'
 
 Error.stackTraceLimit = 0;   // illegal moves are tested by throwing RuleError: building the stack trace took ~17 % of the time
 
-type Politik = { name: string; netz: MLPWeights | null };          // netz null = rule bot
+type Politik = { name: string; netz: MLPWeights | null; zufall?: boolean };   // netz null = rule bot (oder zufall)
 interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[]; rec: Aufzeichnung }
 interface PoolEintrag { pfad: string; gewicht: number }
 interface Config {
@@ -53,6 +53,8 @@ const MAX_DECISIONS = 8000;
  *  (so that stalling is never better than losing). Normal games take 10-20 rounds. */
 const MAX_RUNDEN = 50;
 const REGEL: Politik = { name: 'regel', netz: null };
+/** Spielt in jeder Lage einen gleichverteilt zufaelligen erlaubten Zug (Messlatte fuer "wie viel ist Glueck", 05.12.2026). */
+const ZUFALL: Politik = { name: 'zufall', netz: null, zufall: true };
 
 function ladeNetz(pfad: string): MLPWeights {
   let n = netzCache.get(pfad);
@@ -60,6 +62,7 @@ function ladeNetz(pfad: string): MLPWeights {
   return n;
 }
 function politik(pfad: string): Politik {
+  if (pfad === 'zufall') return ZUFALL;
   return pfad === 'regel' ? REGEL : { name: pfad.split(/[\\/]/).pop()!.replace(/\.json$/, ''), netz: ladeNetz(pfad) };
 }
 
@@ -112,6 +115,12 @@ function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
 
 /** Move of a non-learner seat. A saved network decides what its own stage covers, the rule bot the rest. */
 function gegnerZug(s: GameState, pid: PlayerId, p: Politik): Action {
+  if (p.zufall) {
+    const m = legalMask(s, pid, 2);
+    const erlaubt: number[] = [];
+    m.forEach((x, i) => { if (x) erlaubt.push(i); });
+    return toAction(s, pid, erlaubt[Math.floor(rnd() * erlaubt.length)])!;
+  }
   if (!p.netz) return ruleMoveFor(s, pid, rnd);
   if (stufeOf(p.netz) === 2) return neuralAction(p.netz, s, pid);
   const st = s.step;

@@ -30,7 +30,7 @@ class VieleViria:
         if not os.path.exists(SERVER):
             raise FileNotFoundError(f'{SERVER} fehlt – erst "npm run build:env" im Viria-Ordner ausfuehren')
         self.cfg = dict(cmd='init', envs=envs, players=spieler, targetVP=ziel_vp, seed=seed, learners=lerner,
-                        stufe=stufe, gegner=os.path.abspath(gegner) if gegner != 'regel' else 'regel', variante=variante,
+                        stufe=stufe, gegner=gegner if gegner in ('regel', 'zufall') else os.path.abspath(gegner), variante=variante,
                         lehrer=lehrer)
         if lehrer_modell:
             self.cfg['lehrerModell'] = os.path.abspath(lehrer_modell)
@@ -90,7 +90,7 @@ class VieleViria:
 
     @staticmethod
     def pool_pfade(pool):
-        return [dict(pfad=p if p == 'regel' else os.path.abspath(p), gewicht=float(g)) for p, g in pool]
+        return [dict(pfad=p if p in ('regel', 'zufall') else os.path.abspath(p), gewicht=float(g)) for p, g in pool]
 
     def pool_setzen(self, pool):
         """Neuer Gegnerpool fuer die naechsten Partien: Liste aus (pfad|'regel', gewicht)."""
