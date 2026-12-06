@@ -8,6 +8,8 @@
 //   <- {"obsSize":..,"nActions":..,"actionNames":[..]}  then a "requests" message
 //   -> {"cmd":"step","actions":[a_env0, a_env1, ...]}     (one action per pending request)
 //   <- {"requests":[{env,pid,obs,mask,vp,lehrer,lehrerArt}...],"ended":[{env,rewards,winner,...}...]}
+//   "privat":true -> each request also carries "priv": hidden information of the opponents (houses, hand
+//   cards, secret bids), only for an asymmetric critic in training; the policy never sees it.
 //   -> {"cmd":"pool","pool":[...]}                        (new opponent pool for the next games)
 //
 // Every env always has exactly one pending decision for a learner seat. Finished games are
@@ -24,6 +26,7 @@ import * as fs from 'node:fs';
 import * as readline from 'node:readline';
 import { applyAction, newGame, victoryPoints } from '../src/engine/engine';
 import { chooseCardPlay } from '../src/engine/bot';
+import { ALL_KINDS } from '../src/engine/cards';
 import {
   ACTION_NAMES, forward, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
   stufeOf, type MLPWeights, type Stufe,
@@ -39,6 +42,7 @@ interface PoolEintrag { pfad: string; gewicht: number }
 interface Config {
   envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | 'zufall1' | number[];
   stufe: Stufe; gegner: string; variante: Variante; lehrer: boolean; lehrerModell?: string; pool?: PoolEintrag[];
+  privat?: boolean;
 }
 
 let cfg: Config;
@@ -234,6 +238,24 @@ function lehrer(s: GameState, pid: PlayerId, mask: Uint8Array): [number, number]
   return lehrerNetz ? [netzLehrer(s, pid, mask), 2] : [-1, 0];
 }
 
+// Hidden information of the opponents, seen from `me` (seat order after me, padded to 3 slots):
+// house, hand card counts per kind, secret bid. Only for the critic (asymmetric actor-critic).
+export const PRIV_SIZE = 3 * (2 + ALL_KINDS.length);
+function privat(s: GameState, me: PlayerId): number[] {
+  const f: number[] = [];
+  const n = s.players.length;
+  const st = s.step;
+  for (let i = 1; i < 4; i++) {
+    if (i >= n) { for (let k = 0; k < 2 + ALL_KINDS.length; k++) f.push(0); continue; }
+    const pid = (me + i) % n;
+    const p = s.players[pid];
+    f.push(p.house / 20);
+    for (const k of ALL_KINDS) f.push(p.hand.filter((c) => c.kind === k).length / 2);
+    f.push(st.t === 'transmission' && st.stage === 'secretBids' ? (st.bids[pid] ?? 0) / 15 : 0);
+  }
+  return f;
+}
+
 function requests() {
   return envs.map((e, i) => {
     const mask = legalMask(e.s, e.pid, cfg.stufe);
@@ -241,6 +263,7 @@ function requests() {
     return {
       env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(mask),
       vp: victoryPoints(e.s, e.pid), target: e.s.settings.targetVP,
+      ...(cfg.privat ? { priv: privat(e.s, e.pid) } : {}),
       ...(cfg.lehrer ? { lehrer: l, lehrerArt: l >= 0 ? art : 0, neu: art === 1 } : {}),
     };
   });
@@ -267,7 +290,7 @@ rl.on('line', (line) => {
       envs = [];
       const ended: Ended[] = [];
       for (let i = 0; i < cfg.envs; i++) { envs.push(freshGame()); advance(i, ended); }
-      send({ obsSize: obsSize(cfg.stufe), nActions: nActions(cfg.stufe), actionNames: ACTION_NAMES.slice(0, nActions(cfg.stufe)) });
+      send({ obsSize: obsSize(cfg.stufe), privSize: cfg.privat ? PRIV_SIZE : 0, nActions: nActions(cfg.stufe), actionNames: ACTION_NAMES.slice(0, nActions(cfg.stufe)) });
       send({ requests: requests(), ended: [] });
     } else if (msg.cmd === 'step') {
       const ended: Ended[] = [];

@@ -31,12 +31,14 @@ def _sortiert(anfragen):
 class _Kern:
     """Gemeinsamer Teil: MehrereProzesse mit genau einem Lerner je Partie, Anfragen nach env sortiert."""
 
-    def __init__(self, prozesse, envs, spieler, stufe, variante, pool, seed, ziel_vp=8):
+    def __init__(self, prozesse, envs, spieler, stufe, variante, pool, seed, ziel_vp=8, privat=False):
         self.env = MehrereProzesse(prozesse, envs, spieler=spieler, ziel_vp=ziel_vp, seed=seed, lerner='zufall1',
-                                   stufe=stufe, gegner='regel', variante=variante, pool=pool)
+                                   stufe=stufe, gegner='regel', variante=variante, pool=pool, privat=privat)
         self.n = prozesse * envs
         self.anfragen = self._pruefe(self.env.reset()[0])
-        self.obs_dim, self.n_aktionen = self.env.obs_dim, self.env.n_aktionen
+        # privat: Beobachtung = [was der Spieler sieht (actor_dim) | verdeckte Infos der Gegner (nur fuer den Kritiker)]
+        self.actor_dim = self.env.obs_dim
+        self.obs_dim, self.n_aktionen = self.env.obs_dim + self.env.priv_dim, self.env.n_aktionen
 
     def _pruefe(self, anfragen):
         anfragen = _sortiert(anfragen)
@@ -107,8 +109,10 @@ class ViriaVecEnv(VecEnv):
 
     MaskablePPO findet die Masken ueber env_method('action_masks')."""
 
-    def __init__(self, prozesse=2, envs=32, spieler=3, stufe=2, variante='original', pool=(('regel', 1),), seed=1):
-        self.kern = _Kern(prozesse, envs, spieler, stufe, variante, list(pool), seed)
+    def __init__(self, prozesse=2, envs=32, spieler=3, stufe=2, variante='original', pool=(('regel', 1),), seed=1,
+                 privat=False):
+        self.kern = _Kern(prozesse, envs, spieler, stufe, variante, list(pool), seed, privat=privat)
+        self.actor_dim = self.kern.actor_dim
         self._aktionen = None
         self._erster_reset = True
         super().__init__(self.kern.n, spaces.Box(-np.inf, np.inf, (self.kern.obs_dim,), np.float32),

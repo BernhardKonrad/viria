@@ -24,7 +24,7 @@ SERVER = os.path.join(HIER, 'build', 'env_server.mjs')
 
 class VieleViria:
     def __init__(self, envs=64, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False, lehrer_modell=None, pool=None):
+                 lehrer=False, lehrer_modell=None, pool=None, privat=False):
         """stufe 1|2: welche Entscheidungen das Netz trifft. gegner: 'regel' oder Pfad zu einem
         Modell-JSON – spielt die Sitze, die nicht lernen (nur bei lerner=[...] relevant)."""
         if not os.path.exists(SERVER):
@@ -32,6 +32,8 @@ class VieleViria:
         self.cfg = dict(cmd='init', envs=envs, players=spieler, targetVP=ziel_vp, seed=seed, learners=lerner,
                         stufe=stufe, gegner=gegner if gegner in ('regel', 'zufall') else os.path.abspath(gegner), variante=variante,
                         lehrer=lehrer)
+        if privat:      # verdeckte Infos der Gegner als 'priv' je Anfrage (nur fuer einen asymmetrischen Kritiker)
+            self.cfg['privat'] = True
         if lehrer_modell:
             self.cfg['lehrerModell'] = os.path.abspath(lehrer_modell)
         if pool:
@@ -64,6 +66,8 @@ class VieleViria:
         anfragen = m['requests']
         for a in anfragen:
             a['obs'] = np.asarray(a['obs'], np.float32)
+            if 'priv' in a:      # asymmetrischer Kritiker: verdeckte Infos hinten anhaengen (Policy schneidet sie ab)
+                a['obs'] = np.concatenate([a['obs'], np.asarray(a.pop('priv'), np.float32)])
             a['mask'] = np.asarray(a['mask'], bool)
         return anfragen, m['ended']
 
@@ -71,6 +75,7 @@ class VieleViria:
         self._senden(self.cfg)
         info = self._lesen()
         self.obs_dim, self.n_aktionen, self.aktions_namen = info['obsSize'], info['nActions'], info['actionNames']
+        self.priv_dim = info.get('privSize', 0)
         return self._zerlege(self._lesen())
 
     def step(self, aktionen):
@@ -115,11 +120,11 @@ class MehrereProzesse:
     Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
     """
     def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False, lehrer_modell=None, pool=None, abbruch_datei=None):
+                 lehrer=False, lehrer_modell=None, pool=None, abbruch_datei=None, privat=False):
         # abbruch_datei: dort werden abgebrochene Partien (Feld 'abbruch') als JSON-Zeilen gesammelt
         self.abbruch_datei, self.abbrueche = abbruch_datei, 0
         self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante, lehrer,
-                                 lehrer_modell, pool) for k in range(prozesse)]
+                                 lehrer_modell, pool, privat) for k in range(prozesse)]
         self.envs = envs
 
     def _verbinde(self, ergebnisse):
@@ -150,6 +155,7 @@ class MehrereProzesse:
         erg = [t.reset() for t in self.teile]
         t0 = self.teile[0]
         self.obs_dim, self.n_aktionen, self.aktions_namen = t0.obs_dim, t0.n_aktionen, t0.aktions_namen
+        self.priv_dim = t0.priv_dim
         return self._verbinde(erg)
 
     def step_senden(self, aktionen):

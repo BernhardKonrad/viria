@@ -49,10 +49,31 @@ def als_mlp(policy):
     return netz
 
 
+class Schnitt(nn.Module):
+    """Nur die ersten d Merkmale durchlassen: die Policy sieht die verdeckten Infos (hinten angehaengt) nie."""
+
+    def __init__(self, d):
+        super().__init__()
+        self.d = d
+
+    def forward(self, x):
+        return x[..., :self.d]
+
+
+def actor_nur_sichtbar(policy, d, lr):
+    """Asymmetrischer Actor-Critic: der Kritiker bekommt die ganze Beobachtung (mit verdeckten Infos der Gegner),
+    die Policy nur die ersten d Merkmale (= observe() der App). Exportiert wird nur die Policy -> App unveraendert."""
+    alt = policy.mlp_extractor.policy_net
+    erste = next(m for m in alt if isinstance(m, nn.Linear))
+    neu = [Schnitt(d)] + [nn.Linear(d, erste.out_features) if m is erste else m for m in alt]
+    policy.mlp_extractor.policy_net = nn.Sequential(*neu).to(policy.device)
+    policy.optimizer = policy.optimizer_class(policy.parameters(), lr=lr, **policy.optimizer_kwargs)
+
+
 def lade_actor(policy, start, temperatur):
     """DQN-Netz als Startpunkt der Policy: Logits = Q / temperatur (gleiche Rangfolge wie das DQN, also gleiches
-    gieriges Spiel). Der Kritiker startet zufaellig."""
-    alt = MLP.aus_json(start)
+    gieriges Spiel). Der Kritiker startet zufaellig. start: Pfad oder MLP."""
+    alt = start if isinstance(start, MLP) else MLP.aus_json(start)
     schichten = [m for m in policy.mlp_extractor.policy_net if isinstance(m, nn.Linear)] + [policy.action_net]
     assert [s.out_features for s in schichten] == list(alt.groessen[1:]), 'Netzbreiten passen nicht zum Startmodell'
     with torch.no_grad():
@@ -158,8 +179,11 @@ def main():
     p.add_argument('--selbst-alle', type=int, default=0, help='alle N Schritte eigene Kopie in den Pool (0 = aus)')
     p.add_argument('--selbst-gewicht', type=float, default=0.5, help='Anteil der eigenen Kopien am Pool')
     p.add_argument('--selbst-max', type=int, default=8)
-    p.add_argument('--breite', default='256,256')
+    p.add_argument('--breite', help='versteckte Schichten, z.B. 512,512 (Standard 256,256 bzw. die des Startmodells; '
+                   'breiter als das Startmodell -> Net2Net-Verbreiterung, gleiches Spiel am Anfang)')
     p.add_argument('--start-modell', help='DQN-Netz (JSON) als Startpunkt der Policy; Breite wird uebernommen')
+    p.add_argument('--privat', action='store_true',
+                   help='asymmetrischer Kritiker: Kritiker sieht verdeckte Infos der Gegner, Policy nicht (H2)')
     p.add_argument('--start-temperatur', type=float, default=0.01,
                    help='Logits = Q/T; 0,01: bester Zug im Mittel 72 %% (0,05 nur 43 %%), gemessen am 512er 05.12.2026')
     p.add_argument('--kritiker-vorlauf', type=int, default=None,
@@ -195,21 +219,32 @@ def main():
     ende = time.time() + 60 * a.minuten
     spieler = [int(x) for x in a.spieler.split(',')]
     pool = lies_pool(a.pool)
-    breite = [int(x) for x in a.breite.split(',')]
+    breite = [int(x) for x in a.breite.split(',')] if a.breite else None
+    start_netz = None
     if a.start_modell:
-        breite = list(MLP.aus_json(a.start_modell).groessen[1:-1])
+        start_netz = MLP.aus_json(a.start_modell)
+        alt_breite = list(start_netz.groessen[1:-1])
+        if breite is None:
+            breite = alt_breite
+        elif breite != alt_breite:
+            start_netz = start_netz.verbreitert(breite, seed=a.seed)
+            print(f'Startmodell verbreitert {alt_breite} -> {breite} (Net2Net, Ausgaenge neuer Neuronen 0)', flush=True)
+    breite = breite or [256, 256]
     with open(os.path.join(ordner, 'befehl.txt'), 'w') as f:
         f.write(repr(vars(a)) + '\n')
 
-    vec = ViriaVecEnv(a.prozesse, a.envs, spieler if len(spieler) > 1 else spieler[0], a.stufe, a.variante, pool, a.seed)
-    print(f'{vec.num_envs} Partien parallel, Beobachtung {vec.observation_space.shape[0]}, '
+    vec = ViriaVecEnv(a.prozesse, a.envs, spieler if len(spieler) > 1 else spieler[0], a.stufe, a.variante, pool, a.seed,
+                      privat=a.privat)
+    print(f'{vec.num_envs} Partien parallel, Beobachtung {vec.observation_space.shape[0]} (Policy {vec.actor_dim}), '
           f'{vec.action_space.n} Aktionen, Pool {pool}, Netz {breite}', flush=True)
     modell = MaskablePPO('MlpPolicy', vec, learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochen,
                          gamma=a.gamma, gae_lambda=a.gae_lambda, ent_coef=a.entropie, clip_range=a.clip, target_kl=a.target_kl,
                          policy_kwargs=dict(net_arch=dict(pi=breite, vf=breite), activation_fn=nn.ReLU),
                          device='cpu' if a.cpu or not torch.cuda.is_available() else 'cuda', seed=a.seed, verbose=0)
-    if a.start_modell:
-        lade_actor(modell.policy, a.start_modell, a.start_temperatur)
+    if a.privat:
+        actor_nur_sichtbar(modell.policy, vec.actor_dim, a.lr)
+    if start_netz is not None:
+        lade_actor(modell.policy, start_netz, a.start_temperatur)
     cb = Protokoll(ordner, vec, pool, a.selbst_alle, a.selbst_gewicht, a.selbst_max, ende, a.max_spiele, a.kritiker_vorlauf)
     try:
         modell.learn(total_timesteps=a.schritte, callback=cb)
