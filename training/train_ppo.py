@@ -43,6 +43,9 @@ from viria_gym import ViriaVecEnv
 HIER = os.path.dirname(os.path.abspath(__file__))
 
 
+TZ_FEST = None     # --tz-fest: feste Transitionszahl des Lerners (Spezialisten-Test)
+
+
 def als_mlp(policy):
     """Actor-Teil der SB3-Policy -> nn.MLP (gleiches JSON-Format wie die DQN-Netze, App und Server lesen es)."""
     schichten = [m for m in policy.mlp_extractor.policy_net if isinstance(m, nn.Linear)] + [policy.action_net]
@@ -50,6 +53,8 @@ def als_mlp(policy):
     netz = MLP(groessen)
     netz.W = [s.weight.detach().cpu().numpy().T.copy() for s in schichten]
     netz.b = [s.bias.detach().cpu().numpy().copy() for s in schichten]
+    if TZ_FEST:     # Spezialist: exportiertes Netz waehlt immer seine Zahl (Aktion 99+n), auch in Duellen und der App
+        netz.b[-1][99 + TZ_FEST] += 1000.0
     return netz
 
 
@@ -291,6 +296,8 @@ def main():
     p.add_argument('--start-modell', help='DQN-Netz (JSON) als Startpunkt der Policy; Breite wird uebernommen')
     p.add_argument('--fortsetzen', help='ppo_final.zip eines frueheren Laufs: Policy, Kritiker und Optimierer weiter nutzen '
                    '(kein Kritiker-Vorlauf noetig). --start-modell bleibt fuer Pool/Pruefung (start_modell.json)')
+    p.add_argument('--tz-fest', type=int, help='Spezialisten-Test: Lerner darf nur diese Transitionszahl (1..20) waehlen; '
+                   'exportierte Netze waehlen sie ebenfalls immer')
     p.add_argument('--privat', action='store_true',
                    help='asymmetrischer Kritiker: Kritiker sieht verdeckte Infos der Gegner, Policy nicht (H2)')
     p.add_argument('--start-temperatur', type=float, default=0.01,
@@ -319,6 +326,8 @@ def main():
         print('ignoriert (nur fuer DQN):', ' '.join(unbekannt), flush=True)
     if a.stunden:
         a.minuten = 60 * a.stunden
+    global TZ_FEST
+    TZ_FEST = a.tz_fest
     if a.fortsetzen and a.privat:
         sys.exit('--fortsetzen mit --privat geht nicht (anderer Netzaufbau)')
     if a.kritiker_vorlauf is None:
@@ -347,7 +356,7 @@ def main():
         f.write(repr(vars(a)) + '\n')
 
     vec = ViriaVecEnv(a.prozesse, a.envs, spieler if len(spieler) > 1 else spieler[0], a.stufe, a.variante, pool, a.seed,
-                      privat=a.privat)
+                      privat=a.privat, tz_fest=a.tz_fest)
     print(f'{vec.num_envs} Partien parallel, Beobachtung {vec.observation_space.shape[0]} (Policy {vec.actor_dim}), '
           f'{vec.action_space.n} Aktionen, Pool {pool}, Netz {breite}', flush=True)
     geraet = 'cpu' if a.cpu or not torch.cuda.is_available() else 'cuda'

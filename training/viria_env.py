@@ -25,7 +25,7 @@ SERVER = os.environ.get('VIRIA_ENV_SERVER', SERVER)      # anderer Server-Build,
 
 class VieleViria:
     def __init__(self, envs=64, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False, lehrer_modell=None, pool=None, privat=False):
+                 lehrer=False, lehrer_modell=None, pool=None, privat=False, tz_fest=None):
         """stufe 1|2: welche Entscheidungen das Netz trifft. gegner: 'regel' oder Pfad zu einem
         Modell-JSON – spielt die Sitze, die nicht lernen (nur bei lerner=[...] relevant)."""
         if not os.path.exists(SERVER):
@@ -35,6 +35,8 @@ class VieleViria:
                         lehrer=lehrer)
         if privat:      # verdeckte Infos der Gegner als 'priv' je Anfrage (nur fuer einen asymmetrischen Kritiker)
             self.cfg['privat'] = True
+        if tz_fest:     # Spezialisten-Test: Lerner nur mit dieser Transitionszahl
+            self.cfg['tzFest'] = int(tz_fest)
         if lehrer_modell:
             self.cfg['lehrerModell'] = os.path.abspath(lehrer_modell)
         if pool:
@@ -121,11 +123,11 @@ class MehrereProzesse:
     Env-Nummern werden durchgezaehlt: Prozess k hat die Envs k*envs .. (k+1)*envs-1.
     """
     def __init__(self, prozesse=4, envs=32, spieler=3, ziel_vp=8, seed=1, lerner='all', stufe=1, gegner='regel', variante='original',
-                 lehrer=False, lehrer_modell=None, pool=None, abbruch_datei=None, privat=False):
+                 lehrer=False, lehrer_modell=None, pool=None, abbruch_datei=None, privat=False, tz_fest=None):
         # abbruch_datei: dort werden abgebrochene Partien (Feld 'abbruch') als JSON-Zeilen gesammelt
         self.abbruch_datei, self.abbrueche = abbruch_datei, 0
         self.teile = [VieleViria(envs, spieler, ziel_vp, seed * 1000 + k, lerner, stufe, gegner, variante, lehrer,
-                                 lehrer_modell, pool, privat) for k in range(prozesse)]
+                                 lehrer_modell, pool, privat, tz_fest) for k in range(prozesse)]
         self.envs = envs
 
     def _verbinde(self, ergebnisse):

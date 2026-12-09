@@ -8,6 +8,7 @@
 //   <- {"obsSize":..,"nActions":..,"actionNames":[..]}  then a "requests" message
 //   -> {"cmd":"step","actions":[a_env0, a_env1, ...]}     (one action per pending request)
 //   <- {"requests":[{env,pid,obs,mask,vp,lehrer,lehrerArt}...],"ended":[{env,rewards,winner,...}...]}
+//   "tzFest":n -> learners may only choose transition number n (specialist test)
 //   "privat":true -> each request also carries "priv": hidden information of the opponents (houses, hand
 //   cards, secret bids), only for an asymmetric critic in training; the policy never sees it.
 //   -> {"cmd":"pool","pool":[...]}                        (new opponent pool for the next games)
@@ -43,6 +44,7 @@ interface Config {
   envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | 'zufall1' | number[];
   stufe: Stufe; gegner: string; variante: Variante; lehrer: boolean; lehrerModell?: string; pool?: PoolEintrag[];
   privat?: boolean;
+  tzFest?: number;     // Spezialisten-Test: Lerner darf nur diese Transitionszahl (1..20) waehlen
 }
 
 let cfg: Config;
@@ -268,6 +270,7 @@ function requests() {
   return envs.map((e, i) => {
     const [mask, naechste] = legalMaskMitZustaenden(e.s, e.pid, cfg.stufe);
     e.naechste = naechste;
+    if (cfg.tzFest && mask[99 + cfg.tzFest]) for (let a = 100; a < 120; a++) mask[a] = a === 99 + cfg.tzFest ? 1 : 0;
     const [l, art] = cfg.lehrer ? lehrer(e.s, e.pid, mask) : [-1, 0];
     return {
       env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(mask),
