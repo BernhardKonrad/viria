@@ -11,7 +11,7 @@
 // observation the network sees is identical in training and in the game.
 import { CARD_DEFS, ALL_KINDS } from './cards';
 import {
-  canApply, hasActive, liveSupers, mutTotal, supply, victoryPoints, waitingOn,
+  applyAction, canApply, hasActive, RuleError, liveSupers, mutTotal, supply, victoryPoints, waitingOn,
 } from './engine';
 import { chooseBotAction, chooseCardPlay, nextBotMove } from './bot';
 import type { Action, CardArgs, CardKind, GameState, MutationAlloc, PhaseName, PlayerId, ResistanceType } from './types';
@@ -302,6 +302,33 @@ const istErlaubt = (s: GameState, pid: PlayerId, i: number) => {
   const act = toAction(s, pid, i);
   return act !== null && canApply(s, pid, act);
 };
+
+/** The state after action i, or null if i is not legal here (same check as legalMask, but the copied
+ *  state is kept so the caller does not have to apply the action a second time). */
+export function versuche(s: GameState, pid: PlayerId, i: number): GameState | null {
+  const act = toAction(s, pid, i);
+  if (act === null) return null;
+  try { return applyAction(s, pid, act); } catch (e) { if (e instanceof RuleError) return null; throw e; }
+}
+
+/** legalMask plus the resulting state of every legal action (training server: saves one copy per move). */
+export function legalMaskMitZustaenden(s: GameState, pid: PlayerId, stufe: Stufe): [Uint8Array, Map<number, GameState>] {
+  const m = new Uint8Array(nActions(stufe));
+  const z = new Map<number, GameState>();
+  for (const i of kandidaten(s, pid, stufe)) {
+    const n = versuche(s, pid, i);
+    if (n) { m[i] = 1; z.set(i, n); }
+  }
+  if (!z.size) throw new Error(`no legal action in ${s.step.t} (stage ${stufe})`);
+  return [m, z];
+}
+
+/** besteErlaubte plus the resulting state (training server). */
+export function besteErlaubteMitZustand(s: GameState, pid: PlayerId, q: ArrayLike<number>, stufe: Stufe): [number, GameState] {
+  const k = kandidaten(s, pid, stufe).sort((a, b) => q[b] - q[a] || a - b);
+  for (const i of k) { const n = versuche(s, pid, i); if (n) return [i, n]; }
+  throw new Error(`no legal action in ${s.step.t} (stage ${stufe})`);
+}
 
 export function legalMask(s: GameState, pid: PlayerId, stufe: Stufe = 1): Uint8Array {
   const m = new Uint8Array(nActions(stufe));

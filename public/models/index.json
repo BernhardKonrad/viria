@@ -1,8 +1,9 @@
 {
-  "minimal": [{ "datei": "minimal.json", "stufe": "Hard", "name": "Neural · stage 1" }],
-  "basis2011": [{ "datei": "basis2011.json", "stufe": "Hard", "name": "Neural · stage 1" }],
+  "minimal": [ { "datei": "minimal.json", "stufe": "Hard", "name": "Neural · stage 1" } ],
+  "basis2011": [ { "datei": "basis2011.json", "stufe": "Hard", "name": "Neural · stage 1" } ],
   "original": [
     { "datei": "original-medium.json", "stufe": "Medium", "name": "Neural · stage 2 (fair league cycle, 512)" },
-    { "datei": "original.json", "stufe": "Hard", "name": "Neural · stage 2 (PPO, 512)", "werte": false }
+    { "datei": "original.json", "stufe": "Hard", "name": "Neural · stage 2 (PPO, 512)", "werte": false },
+    { "datei": "original-kritiker.json", "stufe": "Kritiker", "name": "critic of Hard (win chance)", "rolle": "kritiker" }
   ]
 }

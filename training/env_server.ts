@@ -28,7 +28,7 @@ import { applyAction, newGame, victoryPoints } from '../src/engine/engine';
 import { chooseCardPlay } from '../src/engine/bot';
 import { ALL_KINDS } from '../src/engine/cards';
 import {
-  ACTION_NAMES, forward, legalMask, neuralAction, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
+  ACTION_NAMES, besteErlaubteMitZustand, forward, legalMask, legalMaskMitZustaenden, nextDecision, nActions, obsSize, observe, ruleMoveFor, toAction,
   stufeOf, type MLPWeights, type Stufe,
 } from '../src/engine/rl';
 import { neueAufzeichnung, type Aufzeichnung } from '../src/engine/replay';
@@ -37,7 +37,7 @@ import type { Action, GameState, PlayerId, Variante } from '../src/engine/types'
 Error.stackTraceLimit = 0;   // illegal moves are tested by throwing RuleError: building the stack trace took ~17 % of the time
 
 type Politik = { name: string; netz: MLPWeights | null; zufall?: boolean };   // netz null = rule bot (oder zufall)
-interface Env { s: GameState; pid: PlayerId; seed: number; sitze: (Politik | 'lerner')[]; rec: Aufzeichnung }
+interface Env { s: GameState; pid: PlayerId; naechste?: Map<number, GameState>; seed: number; sitze: (Politik | 'lerner')[]; rec: Aufzeichnung }
 interface PoolEintrag { pfad: string; gewicht: number }
 interface Config {
   envs: number; players: number | number[]; targetVP: number; seed: number; learners: 'all' | 'zufall1' | number[];
@@ -118,22 +118,30 @@ setInterval(uhrBericht, 120_000).unref();
 function trim(s: GameState) { if (s.log.length > 4) s.log = s.log.slice(-4); }
 
 /** Move of a non-learner seat. A saved network decides what its own stage covers, the rule bot the rest. */
-function gegnerZug(s: GameState, pid: PlayerId, p: Politik): Action {
+/** Network move plus the state after it (the legality check already computed it: one copy less). */
+function netzZug(w: MLPWeights, s: GameState, pid: PlayerId): [Action, GameState] {
+  const stufe = stufeOf(w);
+  const [i, naechster] = besteErlaubteMitZustand(s, pid, forward(w, observe(s, pid, stufe)), stufe);
+  return [toAction(s, pid, i)!, naechster];
+}
+
+/** Opponent move; the second value is the resulting state if it is already known (else null). */
+function gegnerZug(s: GameState, pid: PlayerId, p: Politik): [Action, GameState | null] {
   if (p.zufall) {
     const m = legalMask(s, pid, 2);
     const erlaubt: number[] = [];
     m.forEach((x, i) => { if (x) erlaubt.push(i); });
-    return toAction(s, pid, erlaubt[Math.floor(rnd() * erlaubt.length)])!;
+    return [toAction(s, pid, erlaubt[Math.floor(rnd() * erlaubt.length)])!, null];
   }
-  if (!p.netz) return ruleMoveFor(s, pid, rnd);
-  if (stufeOf(p.netz) === 2) return neuralAction(p.netz, s, pid);
+  if (!p.netz) return [ruleMoveFor(s, pid, rnd), null];
+  if (stufeOf(p.netz) === 2) return netzZug(p.netz, s, pid);
   const st = s.step;
   if (st.t === 'cardWindow') {
     const regel = ruleMoveFor(s, pid, rnd);
-    if (regel.type === 'playCard' || pid !== s.director) return regel;
-    return neuralAction(p.netz, s, pid);
+    if (regel.type === 'playCard' || pid !== s.director) return [regel, null];
+    return netzZug(p.netz, s, pid);
   }
-  return st.t === 'phaseTurn' || st.t === 'transmission' ? neuralAction(p.netz, s, pid) : ruleMoveFor(s, pid, rnd);
+  return st.t === 'phaseTurn' || st.t === 'transmission' ? netzZug(p.netz, s, pid) : [ruleMoveFor(s, pid, rnd), null];
 }
 
 interface Ended {
@@ -176,12 +184,12 @@ function advance(i: number, ended: Ended[]) {
     const sitz = d.kind === 'core' ? e.sitze[d.pid] : null;
     if (sitz === 'lerner') { e.pid = d.pid; return; }
     t0 = performance.now();
-    const action = d.kind === 'auto' ? d.action : gegnerZug(e.s, d.pid, sitz as Politik);
+    const [action, naechster] = d.kind === 'auto' ? [d.action, null] : gegnerZug(e.s, d.pid, sitz as Politik);
     const t1 = performance.now();
     if (d.kind !== 'auto') {
       if ((sitz as Politik).netz) { uhr.netz += t1 - t0; uhr.netzZuege++; } else { uhr.regelbot += t1 - t0; uhr.regelZuege++; }
     }
-    e.s = applyAction(e.s, d.pid, action);
+    e.s = naechster ?? applyAction(e.s, d.pid, action);
     uhr.regeln += performance.now() - t1;
     e.rec.zuege.push({ pid: d.pid, action });
     trim(e.s);
@@ -258,7 +266,8 @@ function privat(s: GameState, me: PlayerId): number[] {
 
 function requests() {
   return envs.map((e, i) => {
-    const mask = legalMask(e.s, e.pid, cfg.stufe);
+    const [mask, naechste] = legalMaskMitZustaenden(e.s, e.pid, cfg.stufe);
+    e.naechste = naechste;
     const [l, art] = cfg.lehrer ? lehrer(e.s, e.pid, mask) : [-1, 0];
     return {
       env: i, pid: e.pid, obs: observe(e.s, e.pid, cfg.stufe), mask: Array.from(mask),
@@ -298,7 +307,8 @@ rl.on('line', (line) => {
         const e = envs[i];
         const action = toAction(e.s, e.pid, a);
         if (!action) throw new Error(`illegal action ${a} (${ACTION_NAMES[a]}) for env ${i}`);
-        e.s = applyAction(e.s, e.pid, action);
+        e.s = e.naechste?.get(a) ?? applyAction(e.s, e.pid, action);
+        e.naechste = undefined;
         e.rec.zuege.push({ pid: e.pid, action });
         trim(e.s);
         advance(i, ended);

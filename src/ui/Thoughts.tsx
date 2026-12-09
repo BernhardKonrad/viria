@@ -11,21 +11,36 @@ export function winChance(q: number, n: number): number {
   return Math.max(0, Math.min(1, ((n - 1) * q + 1) / n));
 }
 
+/** p: win chance (value network, art 'werte') or how likely the bot plays this option (policy network, art 'politik') */
 export interface Option { idx: number; label: string; q: number; p: number }
 /** One decision as the network sees it: all legal options, best first. */
-export interface Thought { pid: PlayerId; options: Option[] }
+export interface Thought { pid: PlayerId; options: Option[]; art: 'werte' | 'politik' }
 
-/** The network's view of the decision `pid` has to make now (null if it is not a decision of the network). */
-export function think(w: MLPWeights, s: GameState, pid: PlayerId): Thought | null {
+/** Win chance of `pid` now according to a critic V(s) (PPO value network, one output). */
+export function kritikerChance(k: MLPWeights, s: GameState, pid: PlayerId): number {
+  return winChance(forward(k, observe(s, pid, stufeOf(k)))[0], s.players.length);
+}
+
+/**
+ * The network's view of the decision `pid` has to make now (null if it is not a decision of the network).
+ * politik: the network is a policy (PPO) – its outputs are preferences, shown as the probability of each option.
+ */
+export function think(w: MLPWeights, s: GameState, pid: PlayerId, politik = false): Thought | null {
   const stufe = stufeOf(w);
   if (!isCoreDecision(s, pid, stufe)) return null;
   let mask: Uint8Array;
   try { mask = legalMask(s, pid, stufe); } catch { return null; }
   const q = forward(w, observe(s, pid, stufe));
   const n = s.players.length;
-  const options = [...mask.keys()].filter((i) => mask[i]).sort((a, b) => q[b] - q[a])
-    .map((i) => ({ idx: i, label: aktionLabel(s, pid, i), q: q[i], p: winChance(q[i], n) }));
-  return options.length ? { pid, options } : null;
+  const erlaubt = [...mask.keys()].filter((i) => mask[i]).sort((a, b) => q[b] - q[a]);
+  if (!erlaubt.length) return null;
+  if (politik) {   // softmax over the legal options = the probability the bot would play each one
+    const top = q[erlaubt[0]];
+    const e = erlaubt.map((i) => Math.exp(q[i] - top));
+    const z = e.reduce((a, b) => a + b, 0);
+    return { pid, art: 'politik', options: erlaubt.map((i, k) => ({ idx: i, label: aktionLabel(s, pid, i), q: q[i], p: e[k] / z })) };
+  }
+  return { pid, art: 'werte', options: erlaubt.map((i) => ({ idx: i, label: aktionLabel(s, pid, i), q: q[i], p: winChance(q[i], n) })) };
 }
 
 /** The option that corresponds to an action the player actually took (if the network knows it). */
@@ -63,7 +78,7 @@ function stableKey(x: unknown): string {
 export const pctText = (p: number) => `${Math.round(p * 100)}%`;
 
 /** Options as bars: the length is the win chance, the chosen/best option is bold. */
-export function OptionBars({ options, max = 3, mark }: { options: Option[]; max?: number; mark?: number }) {
+export function OptionBars({ options, max = 3, mark, art = 'werte' }: { options: Option[]; max?: number; mark?: number; art?: Thought['art'] }) {
   const best = options[0];
   return (
     <div className="obars">
@@ -74,7 +89,7 @@ export function OptionBars({ options, max = 3, mark }: { options: Option[]; max?
           <span className="op">{pctText(o.p)}</span>
         </div>
       ))}
-      {options.length > 1 && options[0].p - options[1].p < 0.02 && <small className="close">close call</small>}
+      {art === 'werte' && options.length > 1 && options[0].p - options[1].p < 0.02 && <small className="close">close call</small>}
     </div>
   );
 }
@@ -84,11 +99,13 @@ export function OptionBars({ options, max = 3, mark }: { options: Option[]; max?
  * spoil), otherwise the bot's last decision; below, how my last move compares and how the opponents
  * rated it (their estimate before my move → at their next decision).
  */
-export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp, vergleich, meinungen, inline = false }: {
+export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp, vergleich, meinungen, meineChance, inline = false }: {
   s: GameState; me: PlayerId; hasBrain: boolean; inline?: boolean;
   gedanke: (Thought & { vorher: boolean; gewaehlt?: number }) | null;
   tipp: Thought | null; tippOffen: boolean; onTipp: () => void;
-  vergleich: { best: Option; mine?: Option } | null;
+  vergleich: { best: Option; mine?: Option; art: Thought['art'] } | null;
+  /** my win chance now (strongest bot's estimate), if known */
+  meineChance?: number;
   meinungen: { pid: PlayerId; vorher: number; nachher: number }[];
 }) {
   if (!hasBrain) return <div className={`gedanke ${inline ? 'inline' : ''}`}>🧠 Bot thoughts need a neural opponent (Medium or Hard).</div>;
@@ -97,19 +114,19 @@ export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp
     <div className={`gedanke ${inline ? 'inline' : ''}`}>
       {tipp ? (
         tippOffen
-          ? <><div className="gh">🧠 The bot in your place:</div><OptionBars options={tipp.options} /></>
-          : <button className="btn ghost tipp" onClick={onTipp}>🧠 What would the bot do? <small>(your chance now ≈ {pctText(tipp.options[0].p)})</small></button>
+          ? <><div className="gh">🧠 The bot in your place{tipp.art === 'politik' ? ' would play' : ''}:</div><OptionBars options={tipp.options} art={tipp.art} /></>
+          : <button className="btn ghost tipp" onClick={onTipp}>🧠 What would the bot do?{meineChance !== undefined && <small> (your chance now ≈ {pctText(meineChance)})</small>}</button>
       ) : gedanke ? (
-        <><div className="gh">{name(gedanke.pid)} {gedanke.vorher ? 'is weighing…' : 'weighed:'}</div>
-          <OptionBars options={gedanke.options} mark={gedanke.gewaehlt} /></>
+        <><div className="gh">{name(gedanke.pid)} {gedanke.vorher ? 'is weighing…' : 'weighed:'}{gedanke.art === 'politik' && <small> how likely it plays each move</small>}</div>
+          <OptionBars options={gedanke.options} mark={gedanke.gewaehlt} art={gedanke.art} /></>
       ) : <div className="gh">🧠 Waiting for the next bot decision…</div>}
       {vergleich && (
         <div className="vgl">
-          Your last move: {vergleich.mine ? <><b>{vergleich.mine.label}</b> {pctText(vergleich.mine.p)}</> : <i>not one of the bot's options</i>}
+          Your last move: {vergleich.mine ? <><b>{vergleich.mine.label}</b> {pctText(vergleich.mine.p)}{vergleich.art === 'politik' && <small> (bot would play it)</small>}</> : <i>not one of the bot's options</i>}
           {(() => {
             const m = vergleich.mine, b = vergleich.best;
             if (m && m.idx === b.idx) return <> ✓ same as the bot</>;
-            if (m && b.p - m.p < 0.005) return <> ✓ as good as the bot's pick ({b.label})</>;
+            if (vergleich.art === 'werte' && m && b.p - m.p < 0.005) return <> ✓ as good as the bot's pick ({b.label})</>;
             return <> · bot: <b>{b.label}</b> {pctText(b.p)}</>;
           })()}
         </div>

@@ -10,7 +10,7 @@ import { Board, HINTS, ProdTable, type FieldKey } from './ui/Board';
 import { EventFeed, PhaseBar, Scoreboard } from './ui/Hud';
 import { CardsDecision, DirectorDecision, MiniBoard, MutationDecision } from './ui/Decision';
 import { DirectorIcon, initial } from './ui/Sym';
-import { OptionBars, ThoughtPanel, matchOption, think, type Option, type Thought } from './ui/Thoughts';
+import { OptionBars, ThoughtPanel, kritikerChance, matchOption, think, type Option, type Thought } from './ui/Thoughts';
 import { AnalysisScreen } from './ui/Analysis';
 import type { Aufzeichnung as AufzeichnungT } from './engine/replay';
 import { Controls } from './ui/Controls';
@@ -75,7 +75,8 @@ export default function App() {
   type Modell = MLPWeights & { meta?: Record<string, unknown> };
   // stufe = difficulty shown in the setup; entries are listed from easy to hard
   // werte: false = a policy network (PPO) – its outputs are move preferences, not win-chance estimates (Q-values)
-  type IndexEintrag = { datei: string; stufe: string; name: string; werte?: boolean };
+  // rolle 'kritiker' = the critic V(s) of the strongest bot: no opponent, only the win-chance estimate
+  type IndexEintrag = { datei: string; stufe: string; name: string; werte?: boolean; rolle?: 'kritiker' };
   const [modellIndex, setModellIndex] = useState<Partial<Record<Variante, IndexEintrag[]>>>({});
   const [models, setModels] = useState<Record<string, Modell>>({});
   useEffect(() => {
@@ -88,7 +89,8 @@ export default function App() {
           fetch(`models/${datei}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((m) => {
-              const passt = m && ((m.obsSize === OBS_SIZE_1 && m.actions === N_ACTIONS_1) || (m.obsSize === OBS_SIZE_2 && m.actions === N_ACTIONS_2));
+              const passt = m && ((m.obsSize === OBS_SIZE_1 && m.actions === N_ACTIONS_1) || (m.obsSize === OBS_SIZE_2 && m.actions === N_ACTIONS_2)
+                || (m.obsSize === OBS_SIZE_2 && m.actions === 1 && m.meta?.rolle === 'kritiker'));
               if (passt) setModels((alt) => ({ ...alt, [datei]: m }));
             })
             .catch(() => {});
@@ -98,19 +100,31 @@ export default function App() {
   }, []);
   const gegnerOptionen = (v: Variante): GegnerOption[] => [
     { id: 'regel', label: 'Easy', info: 'hand-written rules', ok: true },
-    ...(modellIndex[v] ?? []).map((e) => {
+    ...(modellIndex[v] ?? []).filter((e) => e.rolle !== 'kritiker').map((e) => {
       const m = models[e.datei];
       return { id: e.datei, label: e.stufe, info: m ? `${e.name}, ${Number(m.meta?.spiele ?? 0).toLocaleString('en')} training games` : 'loading…', ok: !!m };
     }),
   ];
   const [gegnerDatei, setGegnerDatei] = useState<string>(() => load<string>(GEGNER_KEY) ?? 'regel');
   const brain = game && gegnerDatei !== 'regel' ? models[gegnerDatei] ?? null : null;
-  // the strongest loaded value network (Q-values) of a variant: rates options as win chances
+  // the strongest loaded value network (Q-values) of a variant: rates options as win chances (post-game analysis)
   const werteNetz = (v: Variante) =>
-    (modellIndex[v] ?? []).filter((e) => e.werte !== false).map((e) => models[e.datei]).filter(Boolean).at(-1) ?? null;
-  // whose estimates the bot thoughts show: the bot's own network, or – for a policy network – the value network
-  const denker = !game || !brain ? null
-    : (modellIndex[varianteOf(game)] ?? []).find((e) => e.datei === gegnerDatei)?.werte === false ? werteNetz(varianteOf(game)) : brain;
+    (modellIndex[v] ?? []).filter((e) => e.werte !== false && e.rolle !== 'kritiker').map((e) => models[e.datei]).filter(Boolean).at(-1) ?? null;
+  // the critic of the strongest bot (PPO value network): the win chance shown in the game
+  const kritiker = (v: Variante) => {
+    const e = (modellIndex[v] ?? []).find((x) => x.rolle === 'kritiker');
+    return e ? models[e.datei] ?? null : null;
+  };
+  // the bot thoughts always come from the bot being played against (a policy network shows its move preferences)
+  const denker = brain;
+  const denkerPolitik = !!game && (modellIndex[varianteOf(game)] ?? []).find((e) => e.datei === gegnerDatei)?.werte === false;
+  /** win chance of pid now: the strongest bot's critic, else the strongest value network's best option */
+  const chanceVon = (s: GameState, pid: number): number | undefined => {
+    const k = kritiker(varianteOf(s));
+    if (k) return kritikerChance(k, s, pid);
+    const w = werteNetz(varianteOf(s));
+    return w ? think(w, s, pid)?.options[0].p : undefined;
+  };
 
   // ---- test helpers: game record, notes, bot thoughts
   const gameRef = useRef(game);
@@ -128,7 +142,7 @@ export default function App() {
   const [chancen, setChancen] = useState<Record<number, { p: number; prev?: number }>>({}); // last estimate per player
   const vorMeinemZug = useRef<Record<number, number> | null>(null);
   const [meinungen, setMeinungen] = useState<{ pid: number; vorher: number; nachher: number }[]>([]);
-  const [vergleich, setVergleich] = useState<{ best: Option; mine?: Option } | null>(null);
+  const [vergleich, setVergleich] = useState<{ best: Option; mine?: Option; art: Thought['art'] } | null>(null);
   const [tippOffen, setTippOffen] = useState(false);
   /** Remember a player's estimated win chance; for opponents, note how my last move changed it. */
   const schaetze = (pid: number, p: number) => {
@@ -203,7 +217,7 @@ export default function App() {
     const wait = DELAY[prefs.speed] + (dice ? Math.max(0, dice.until - Date.now()) : 0);
     // (a stage-1 net leaves card plays to the rule bot – then there is nothing of its own to show)
     const th = prefs.gedanken && denker && !(denker.actions === N_ACTIONS_1 && m.action.type === 'playCard')
-      ? think(denker, game, m.pid) : null;
+      ? think(denker, game, m.pid, denkerPolitik) : null;
     const g: Gedanke | null = th ? { ...th, vorher: true, gewaehlt: matchOption(game, th, m.action)?.idx } : null;
     let t2: ReturnType<typeof setTimeout> | undefined;
     const ziehen = () => {
@@ -223,7 +237,8 @@ export default function App() {
       if (!g) return ziehen();
       // show what the bot is weighing, then make the move
       setGedanke(g);
-      schaetze(g.pid, g.options[0].p);
+      const c = chanceVon(game, g.pid);
+      if (c !== undefined) schaetze(g.pid, c);
       t2 = setTimeout(ziehen, DENKZEIT[prefs.speed]);
     }, wait);
     return () => { clearTimeout(t); if (t2) clearTimeout(t2); };
@@ -233,11 +248,12 @@ export default function App() {
   const meinTipp = useMemo(() => {
     if (!game || !prefs.gedanken || !denker || screen !== 'game') return null;
     if (game.step.t === 'cardWindow' && (game.step.humanReady.includes(me) || (game.director !== me && !hasPlayableCard(game, me)))) return null;
-    return think(denker, game, me);
-  }, [game, denker, prefs.gedanken, me, screen]);
+    return think(denker, game, me, denkerPolitik);
+  }, [game, denker, denkerPolitik, prefs.gedanken, me, screen]);
   useEffect(() => {
     setTippOffen(false);
-    if (meinTipp) schaetze(me, meinTipp.options[0].p);
+    const c = meinTipp && game ? chanceVon(game, me) : undefined;
+    if (c !== undefined) schaetze(me, c);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meinTipp]);
 
@@ -245,7 +261,7 @@ export default function App() {
     if (!game) return;
     if (meinTipp) {
       // compare my move with the bot's choice; remember the opponents' estimates to see how they react
-      setVergleich({ best: meinTipp.options[0], mine: matchOption(game, meinTipp, a) });
+      setVergleich({ best: meinTipp.options[0], mine: matchOption(game, meinTipp, a), art: meinTipp.art });
       vorMeinemZug.current = Object.fromEntries(Object.entries(chancen).filter(([pid]) => Number(pid) !== me).map(([pid, c]) => [pid, c.p]));
       setMeinungen([]);
     }
@@ -338,7 +354,7 @@ export default function App() {
             {decision === 'mutation' && <MutationDecision s={s} me={me} act={act} />}
             {decision === 'director' && <DirectorDecision s={s} me={me} act={act} onCard={setCardOpen} />}
             {decision === 'cards' && <CardsDecision s={s} me={me} act={act} onCard={setCardOpen} />}
-            {prefs.gedanken && <ThoughtPanel inline s={s} me={me} hasBrain={!!brain} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
+            {prefs.gedanken && <ThoughtPanel inline s={s} me={me} hasBrain={!!brain} meineChance={chancen[me]?.p} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
               onTipp={() => setTippOffen(true)} vergleich={vergleich} meinungen={meinungen} />}
             <div className="error">{error}</div>
           </div>
@@ -346,7 +362,7 @@ export default function App() {
         {!decision && <div style={{ position: 'relative', minHeight: 0, display: 'grid' }}>
           <Board s={s} onHint={setHint} />
           {ticker && ticker.n < 0 && !dice && <div className="ticker" key={ticker.n}>{ticker.text}</div>}
-          {prefs.gedanken && <ThoughtPanel s={s} me={me} hasBrain={!!brain} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
+          {prefs.gedanken && <ThoughtPanel s={s} me={me} hasBrain={!!brain} meineChance={chancen[me]?.p} gedanke={gedanke} tipp={meinTipp} tippOffen={tippOffen}
             onTipp={() => setTippOffen(true)} vergleich={vergleich} meinungen={meinungen} />}
         </div>}
         {!decision && <div className="side">
@@ -437,7 +453,7 @@ export default function App() {
             <button className="close" onClick={() => setGedankeZeigen(null)}>×</button>
             <h2><span style={{ color: s.players[gedankeZeigen.pid].color }}>{s.players[gedankeZeigen.pid].name}</span> weighed</h2>
             <p style={{ fontSize: 11.5, color: 'var(--ink-soft)', margin: '0 0 6px' }}>Estimated win chance after each option, as the network sees it.</p>
-            <OptionBars options={gedankeZeigen.options} max={8} mark={gedankeZeigen.gewaehlt} />
+            <OptionBars options={gedankeZeigen.options} max={8} mark={gedankeZeigen.gewaehlt} art={gedankeZeigen.art} />
           </div>
         </div>
       )}

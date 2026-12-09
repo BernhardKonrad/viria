@@ -14,8 +14,10 @@ Am Ende misst bewerte_modell.miss() das Endnetz gegen --pruef-gegner (Platz ausg
 bestes.json = Endnetz (fuer auswerten.py); verglichen wird bewusst das Ende, nicht ein ausgesuchter Zwischenstand.
 """
 import argparse
+import copy
 import csv
 import os
+import threading
 import time
 from collections import defaultdict
 
@@ -31,7 +33,9 @@ try:
 except ImportError:      # Kaggle: nicht vorinstalliert (Internet ist dort fuer Node ohnehin an)
     subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'sb3-contrib'], check=True)
 from sb3_contrib import MaskablePPO
+from sb3_contrib.common.maskable.utils import get_action_masks
 from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.utils import obs_as_tensor
 
 from nn import MLP
 from viria_gym import ViriaVecEnv
@@ -81,6 +85,105 @@ def lade_actor(policy, start, temperatur):
             f = 1.0 / temperatur if k == len(schichten) - 1 else 1.0
             s.weight.copy_(torch.from_numpy(W.T * f))
             s.bias.copy_(torch.from_numpy(b * f))
+
+
+class UeberlappPPO(MaskablePPO):
+    """MaskablePPO, das Spielen und Lernen ueberlappt (T8, 09.12.2026).
+
+    Normal wartet das Spielen (Node), waehrend PPO lernt, und umgekehrt. Hier sammelt ein Hintergrund-Thread den
+    naechsten Rollout mit einer Kopie der Policy, waehrend train() auf dem vorigen lernt. Die Daten sind damit ein
+    Update alt; log_probs und Werte stammen von der Kopie, die wirklich gespielt hat, also stimmt das PPO-Verhaeltnis.
+    Aufgaben, die die gelernten Gewichte aendern (Ende des Kritiker-Vorlaufs), laufen ueber hauptfaden_aufgaben
+    im Haupt-Thread vor dem naechsten train()."""
+
+    ueberlappen = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._init_ueberlapp()
+
+    def _init_ueberlapp(self):
+        self.hauptfaden_aufgaben = []
+        self.verhalten = None          # Policy-Kopie, mit der gerade gespielt wird
+        self._faden = None
+        self._faden_ergebnis = None
+        self._puffer2 = None
+        self._kopie = None
+
+    @classmethod
+    def load(cls, *args, **kwargs):
+        m = super().load(*args, **kwargs)
+        m._init_ueberlapp()
+        return m
+
+    def _sammle(self, politik, env, callback, puffer, n_schritte):
+        """collect_rollouts von MaskablePPO 2.9 mit fester Policy (ohne Zeitlimit-Bootstrap: Partien enden echt)."""
+        politik.set_training_mode(False)
+        puffer.reset()
+        callback.on_rollout_start()
+        n = 0
+        while n < n_schritte:
+            with torch.no_grad():
+                masken = get_action_masks(env)
+                aktionen, werte, log_p = politik(obs_as_tensor(self._last_obs, self.device), action_masks=masken)
+            aktionen = aktionen.cpu().numpy()
+            neue_obs, belohnungen, dones, infos = env.step(aktionen)
+            self.num_timesteps += env.num_envs
+            callback.update_locals(dict(infos=infos, dones=dones))
+            if not callback.on_step():
+                return False
+            n += 1
+            puffer.add(self._last_obs, aktionen.reshape(-1, 1), belohnungen, self._last_episode_starts, werte, log_p,
+                       action_masks=masken)
+            self._last_obs, self._last_episode_starts = neue_obs, dones
+        with torch.no_grad():
+            werte = politik.predict_values(obs_as_tensor(neue_obs, self.device))
+        puffer.compute_returns_and_advantage(last_values=werte, dones=dones)
+        callback.on_rollout_end()
+        return True
+
+    def _starte_hintergrund(self, env, callback, n_schritte):
+        # eine dauerhafte Kopie, je Rollout mit den aktuellen Gewichten ueberschrieben (deepcopy einer gerade
+        # trainierten Policy scheitert an Nicht-Blatt-Tensoren)
+        if self._kopie is None:
+            self._kopie = copy.deepcopy(self.policy)
+        self._kopie.load_state_dict(self.policy.state_dict())
+        self.verhalten = self._kopie
+        puffer = self._puffer2
+
+        def lauf():
+            try:
+                self._faden_ergebnis = self._sammle(self.verhalten, env, callback, puffer, n_schritte)
+            except BaseException as e:      # im Haupt-Thread erneut werfen
+                self._faden_ergebnis = e
+        self._faden = threading.Thread(target=lauf, daemon=True)
+        self._faden.start()
+
+    def collect_rollouts(self, env, callback, rollout_buffer, n_rollout_steps, use_masking=True):
+        if not self.ueberlappen:
+            self.verhalten = self.policy
+            return super().collect_rollouts(env, callback, rollout_buffer, n_rollout_steps, use_masking)
+        if self._faden is None:            # erster Rollout: ohne Ueberlappung
+            self.verhalten = self.policy
+            if not self._sammle(self.policy, env, callback, rollout_buffer, n_rollout_steps):
+                return False
+            self._puffer2 = copy.deepcopy(rollout_buffer)
+            self._kopie = copy.deepcopy(self.policy)      # noch vor dem ersten train(): nur Blatt-Tensoren
+        else:
+            self._faden.join()
+            if isinstance(self._faden_ergebnis, BaseException):
+                raise self._faden_ergebnis
+            if not self._faden_ergebnis:
+                self._faden = None
+                return False
+            self.rollout_buffer, self._puffer2 = self._puffer2, self.rollout_buffer
+        self._starte_hintergrund(env, callback, n_rollout_steps)    # spielt, waehrend train() lernt
+        return True
+
+    def train(self):
+        while self.hauptfaden_aufgaben:
+            self.hauptfaden_aufgaben.pop(0)()
+        super().train()
 
 
 class Protokoll(BaseCallback):
@@ -140,13 +243,17 @@ class Protokoll(BaseCallback):
         self._neu()
         if self.vorlauf and self.num_timesteps >= self.vorlauf:
             self.vorlauf = 0
-            for t in self._actor():
-                t.requires_grad_(True)
-            print(f'Kritiker-Vorlauf beendet nach {self.num_timesteps} Schritten, Actor lernt', flush=True)
+            schritte = self.num_timesteps
+
+            def auftauen():               # im Haupt-Thread vor dem naechsten train(), nicht waehrend des Lernens
+                for t in self._actor():
+                    t.requires_grad_(True)
+                print(f'Kritiker-Vorlauf beendet nach {schritte} Schritten, Actor lernt', flush=True)
+            self.model.hauptfaden_aufgaben.append(auftauen)
         if self.selbst_alle and self.num_timesteps >= self.naechstes_selbst:
             self.naechstes_selbst += self.selbst_alle
             pfad = os.path.join(self.ordner, f'selbst_{len(self.selbst) + 1:03d}.json')
-            als_mlp(self.model.policy).exportiere_json(pfad, {'herkunft': 'train_ppo selbst', 'schritte': self.num_timesteps})
+            als_mlp(self.model.verhalten or self.model.policy).exportiere_json(pfad, {'herkunft': 'train_ppo selbst', 'schritte': self.num_timesteps})
             self.selbst = (self.selbst + [pfad])[-self.selbst_max:]
             g = self.selbst_gewicht / len(self.selbst)
             self.vec.pool_setzen([(p, w * (1 - self.selbst_gewicht)) for p, w in self.pool] + [(p, g) for p in self.selbst])
@@ -182,6 +289,8 @@ def main():
     p.add_argument('--breite', help='versteckte Schichten, z.B. 512,512 (Standard 256,256 bzw. die des Startmodells; '
                    'breiter als das Startmodell -> Net2Net-Verbreiterung, gleiches Spiel am Anfang)')
     p.add_argument('--start-modell', help='DQN-Netz (JSON) als Startpunkt der Policy; Breite wird uebernommen')
+    p.add_argument('--fortsetzen', help='ppo_final.zip eines frueheren Laufs: Policy, Kritiker und Optimierer weiter nutzen '
+                   '(kein Kritiker-Vorlauf noetig). --start-modell bleibt fuer Pool/Pruefung (start_modell.json)')
     p.add_argument('--privat', action='store_true',
                    help='asymmetrischer Kritiker: Kritiker sieht verdeckte Infos der Gegner, Policy nicht (H2)')
     p.add_argument('--start-temperatur', type=float, default=0.01,
@@ -198,6 +307,8 @@ def main():
     p.add_argument('--entropie', type=float, default=0.01)
     p.add_argument('--clip', type=float, default=0.2)
     p.add_argument('--target-kl', type=float, default=None)
+    p.add_argument('--ohne-ueberlappung', action='store_true',
+                   help='Spielen und Lernen nacheinander (wie bis 09.12.2026); Standard: ueberlappt (T8)')
     p.add_argument('--cpu', action='store_true', help='GPU nicht nutzen, auch wenn vorhanden')
     p.add_argument('--torch-threads', type=int, default=1)
     p.add_argument('--pruef-gegner', nargs='*', default=['regel'], help="'regel' und/oder Modell-JSONs; leer = keine Pruefung")
@@ -208,8 +319,10 @@ def main():
         print('ignoriert (nur fuer DQN):', ' '.join(unbekannt), flush=True)
     if a.stunden:
         a.minuten = 60 * a.stunden
+    if a.fortsetzen and a.privat:
+        sys.exit('--fortsetzen mit --privat geht nicht (anderer Netzaufbau)')
     if a.kritiker_vorlauf is None:
-        a.kritiker_vorlauf = 200_000 if a.start_modell else 0
+        a.kritiker_vorlauf = 200_000 if a.start_modell and not a.fortsetzen else 0
 
     ordner = os.path.join(HIER, 'ergebnisse', a.name)
     if os.path.exists(ordner) and os.listdir(ordner):
@@ -221,7 +334,7 @@ def main():
     pool = lies_pool(a.pool)
     breite = [int(x) for x in a.breite.split(',')] if a.breite else None
     start_netz = None
-    if a.start_modell:
+    if a.start_modell and not a.fortsetzen:
         start_netz = MLP.aus_json(a.start_modell)
         alt_breite = list(start_netz.groessen[1:-1])
         if breite is None:
@@ -237,10 +350,22 @@ def main():
                       privat=a.privat)
     print(f'{vec.num_envs} Partien parallel, Beobachtung {vec.observation_space.shape[0]} (Policy {vec.actor_dim}), '
           f'{vec.action_space.n} Aktionen, Pool {pool}, Netz {breite}', flush=True)
-    modell = MaskablePPO('MlpPolicy', vec, learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochen,
-                         gamma=a.gamma, gae_lambda=a.gae_lambda, ent_coef=a.entropie, clip_range=a.clip, target_kl=a.target_kl,
-                         policy_kwargs=dict(net_arch=dict(pi=breite, vf=breite), activation_fn=nn.ReLU),
-                         device='cpu' if a.cpu or not torch.cuda.is_available() else 'cuda', seed=a.seed, verbose=0)
+    geraet = 'cpu' if a.cpu or not torch.cuda.is_available() else 'cuda'
+    if a.fortsetzen:
+        # Hyperparameter kommen aus diesem Aufruf, Gewichte und Adam-Zustand aus der Datei
+        modell = UeberlappPPO.load(a.fortsetzen, env=vec, device=geraet, custom_objects=dict(
+            learning_rate=a.lr, lr_schedule=lambda _: a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochen,
+            gamma=a.gamma, gae_lambda=a.gae_lambda, ent_coef=a.entropie, clip_range=lambda _: a.clip, target_kl=a.target_kl,
+            seed=a.seed))
+        modell.set_random_seed(a.seed)
+        breite = [m.out_features for m in modell.policy.mlp_extractor.policy_net if isinstance(m, nn.Linear)]
+        print(f'fortgesetzt aus {a.fortsetzen} (Netz {breite}, bisher {modell.num_timesteps} Schritte)', flush=True)
+    else:
+        modell = UeberlappPPO('MlpPolicy', vec, learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochen,
+                             gamma=a.gamma, gae_lambda=a.gae_lambda, ent_coef=a.entropie, clip_range=a.clip,
+                             target_kl=a.target_kl, policy_kwargs=dict(net_arch=dict(pi=breite, vf=breite), activation_fn=nn.ReLU),
+                             device=geraet, seed=a.seed, verbose=0)
+    modell.ueberlappen = not a.ohne_ueberlappung
     if a.privat:
         actor_nur_sichtbar(modell.policy, vec.actor_dim, a.lr)
     if start_netz is not None:

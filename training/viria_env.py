@@ -20,6 +20,7 @@ import numpy as np
 HIER = os.path.dirname(os.path.abspath(__file__))
 MAX_AUFZEICHNUNGEN = 200      # je Umgebung: so viele abgebrochene Partien werden komplett gespeichert
 SERVER = os.path.join(HIER, 'build', 'env_server.mjs')
+SERVER = os.environ.get('VIRIA_ENV_SERVER', SERVER)      # anderer Server-Build, nur fuer Tempo-Vergleiche
 
 
 class VieleViria:

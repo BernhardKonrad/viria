@@ -78,9 +78,13 @@ describe('shipped models (public/models)', () => {
   it('every shipped model plays complete games in the app code path', async () => {
     const fs = await import('node:fs');
     const varianten = ['minimal', 'basis2011', 'original'] as const;
-    const index = JSON.parse(fs.readFileSync('public/models/index.json', 'utf8')) as Record<(typeof varianten)[number], { datei: string; stufe: string }[]>;
+    const index = JSON.parse(fs.readFileSync('public/models/index.json', 'utf8')) as Record<(typeof varianten)[number], { datei: string; stufe: string; rolle?: string }[]>;
     for (const v of varianten) {
-      for (const { datei, stufe } of index[v]) for (const n of [2, 4]) {
+      for (const { datei, rolle } of index[v].filter((e) => e.rolle === 'kritiker')) {   // critic: one output, matching observation
+        const k = JSON.parse(fs.readFileSync(`public/models/${datei}`, 'utf8')) as MLPWeights;
+        expect([k.actions, k.obsSize, rolle]).toEqual([1, OBS_SIZE_2, 'kritiker']);
+      }
+      for (const { datei, stufe } of index[v].filter((e) => e.rolle !== 'kritiker')) for (const n of [2, 4]) {
         expect(['Medium', 'Hard']).toContain(stufe);
         const w = JSON.parse(fs.readFileSync(`public/models/${datei}`, 'utf8')) as MLPWeights;
         let s = newGame({ seed: 11 + n, variante: v, players: Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: '#000', isBot: true })) });
