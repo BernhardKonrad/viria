@@ -1,3 +1,4 @@
+import type { Bestaetigen } from './PhaseSummary';
 import { useState } from 'react';
 import { GIFT } from '../gift';
 import { VARIANTEN, type Variante } from '../engine/types';
@@ -15,6 +16,8 @@ export interface Prefs {
   gegner?: Partial<Record<Variante, string>>;
   /** test helper: show what the bot thinks */
   gedanken?: boolean;
+  /** when the game waits for a confirmation (default: after each phase) */
+  bestaetigen?: Bestaetigen;
 }
 
 /** One selectable opponent for a variant. */

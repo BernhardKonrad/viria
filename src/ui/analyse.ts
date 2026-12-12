@@ -1,146 +1,116 @@
-// Post-game analysis: replay the game record and let the network rate every decision,
-// like the analysis screen after a chess game. Pure computation, no React.
+// Post-game analysis: replay the game record step by step. Everything is open (houses, hands, secret bids).
+// Pure computation, no React.
 import { applyAction, newGame } from '../engine/engine';
-import type { GameState, LogEntry, PlayerId } from '../engine/types';
+import type { Action, GameState, LogEntry, PhaseName, PlayerId } from '../engine/types';
 import type { MLPWeights } from '../engine/rl';
 import type { Aufzeichnung } from '../engine/replay';
-import { matchNearest, think, type Option } from './Thoughts';
+import { alleChancen, type Schaetzer } from './chances';
+import { currentPhase } from './Hud';
+import { matchNearest, think, type Option, type Thought } from './Thoughts';
 
 /**
- * Ratings by the loss against the network's best option, in percentage points of win chance.
- * Starting values – to be tuned after the first games.
+ * How a move compares with what the strongest bot would have played. Deliberately no "mistake/blunder" by lost
+ * win chance: measured on 12.12.2026, neither the value network nor the critic can tell single moves apart
+ * (the rule bot, which never beats Hard, lost as little per move as Hard itself).
  */
-export const GRENZEN = { gut: 1, ungenau: 3, fehler: 7, toll: 3, egal: 1 };
-
-export type Rating = 'great' | 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder' | 'equal' | 'unknown';
-export const RATING_INFO: Record<Rating, { icon: string; label: string; cls: string }> = {
-  great: { icon: '!!', label: 'Great move', cls: 'r-great' },
-  best: { icon: '★', label: 'Best', cls: 'r-best' },
-  good: { icon: '✓', label: 'Good', cls: 'r-good' },
-  inaccuracy: { icon: '?!', label: 'Inaccuracy', cls: 'r-inacc' },
-  mistake: { icon: '?', label: 'Mistake', cls: 'r-mistake' },
-  blunder: { icon: '??', label: 'Blunder', cls: 'r-blunder' },
-  equal: { icon: '=', label: "Didn't matter", cls: 'r-equal' },
-  unknown: { icon: '·', label: 'Not rated', cls: 'r-equal' },
+export type Urteil = 'gleich' | 'moeglich' | 'selten' | 'nie';
+export const URTEIL_INFO: Record<Urteil, { icon: string; label: string; cls: string }> = {
+  gleich: { icon: '★', label: "The bot's first choice", cls: 'r-best' },
+  moeglich: { icon: '✓', label: 'The bot would play this sometimes', cls: 'r-good' },
+  selten: { icon: '?!', label: 'The bot would rarely play this', cls: 'r-inacc' },
+  nie: { icon: '?', label: 'The bot would play something else', cls: 'r-mistake' },
 };
+/** Limits on the bot's probability for the move (policy network) or on the lost win chance (value network). */
+export const GRENZEN = { moeglich: 0.2, selten: 0.03, werteMoeglich: 0.01, werteSelten: 0.03 };
+/** From this change of a player's win chance on, a step counts as a key moment. */
+export const WENDE = 0.08;
 
-export interface Entscheidung {
-  /** index into the record's moves (the move made at this decision) */
+export interface Schritt {
   zug: number;
   pid: PlayerId;
+  action: Action;
   round: number;
-  options: Option[];
-  best: Option;
+  phase: PhaseName | 'setup' | null;
+  /** positions before and after the step (without their logs) */
+  vor: GameState;
+  nach: GameState;
+  /** what the step wrote to the game log */
+  log: LogEntry[];
+  /** for moves without a log entry (secret bids, keeping a cell) */
+  text?: string;
+  /** win chance of every player before and after (each adds up to 1) */
+  cVor: number[];
+  cNach: number[];
+  art?: Thought['art'];
+  options?: Option[];
   chosen?: Option;
-  /** the move was mapped to the nearest option (e.g. a mutation split the network does not list) */
-  approx: boolean;
-  /** best.p − chosen.p (0 if unknown) */
-  loss: number;
-  rating: Rating;
-  /** state before the move */
-  s: GameState;
-  /** what happened since this player's previous decision (dice, cards, opponents) */
-  seither: LogEntry[];
-  /** change of this player's win chance since their previous decision: luck and opponents */
-  glueck: number;
+  approx?: boolean;
+  urteil?: Urteil;
 }
 
-export interface SpielerBilanz {
-  pid: PlayerId;
-  entscheidungen: Entscheidung[];
-  /** share of decisions that mattered and were rated great/best/good */
-  genauigkeit: number;
-  bewertet: number;
-  /** sums of win-chance changes: own decisions vs. everything else; together: outcome − 1/n */
-  koennen: number;
-  glueck: number;
-  ergebnis: number;
+export interface Analyse { n: number; schritte: Schritt[]; winner?: PlayerId; wenden: number[] }
+
+/** The strongest bot of the variant: its network, and whether that is a policy (preferences) or values. */
+export interface Referenz { w: MLPWeights; politik: boolean }
+
+function urteile(t: Thought, o: Option): Urteil {
+  if (o.idx === t.options[0].idx) return 'gleich';
+  if (t.art === 'politik') return o.p >= GRENZEN.moeglich ? 'moeglich' : o.p >= GRENZEN.selten ? 'selten' : 'nie';
+  const weniger = t.options[0].p - o.p;
+  return weniger < GRENZEN.werteMoeglich ? 'moeglich' : weniger < GRENZEN.werteSelten ? 'selten' : 'nie';
 }
 
-export interface Analyse {
-  n: number;
-  zuege: number;
-  /** all players' decisions in order */
-  alle: Entscheidung[];
-  spieler: SpielerBilanz[];
-  winner?: PlayerId;
-  final: GameState;
-}
-
-function bewerte(options: Option[], chosen?: Option): { loss: number; rating: Rating } {
-  const best = options[0];
-  const spread = (best.p - options[options.length - 1].p) * 100;
-  if (!chosen) return { loss: 0, rating: 'unknown' };
-  const loss = best.p - chosen.p;
-  const pp = loss * 100;
-  if (options.length < 2 || spread < GRENZEN.egal) return { loss, rating: 'equal' };
-  if (pp < 0.5) {
-    const zweit = options[1];
-    return { loss, rating: chosen.idx === best.idx && (best.p - zweit.p) * 100 >= GRENZEN.toll ? 'great' : 'best' };
+/** Text for a move that leaves no trace in the log but belongs to the story (null: not worth a step). */
+function stilleAktion(s: GameState, a: Action): string | null {
+  if (a.type === 'bid') return `bids ${a.amount} (secret)`;
+  if (a.type === 'endTurn' && s.step.t === 'phaseTurn' && s.step.actionsUsed === 0) {
+    return s.step.phase === 'production' ? 'does not produce (keeps the cell)' : 'does nothing';
   }
-  if (pp < GRENZEN.gut) return { loss, rating: 'good' };
-  if (pp < GRENZEN.ungenau) return { loss, rating: 'inaccuracy' };
-  if (pp < GRENZEN.fehler) return { loss, rating: 'mistake' };
-  return { loss, rating: 'blunder' };
+  return null;
 }
 
 const pause = () => new Promise<void>((r) => setTimeout(r, 0));
+const ohneLog = (s: GameState): GameState => ({ ...s, log: [] });
+const istSetup = (s: GameState) => s.step.t === 'chooseTransitionNumber' || (s.step.t === 'placeMutation' && s.step.reason === 'setup');
 
-/** Replay the record and rate all decisions. Yields to the browser regularly; `fortschritt` gets 0–1. */
-export async function analysiere(rec: Aufzeichnung, w: MLPWeights, fortschritt?: (x: number) => void): Promise<Analyse> {
+/** Replay the record. Yields to the browser regularly; `fortschritt` gets 0–1. */
+export async function analysiere(rec: Aufzeichnung, ref: Referenz, z: Schaetzer, fortschritt?: (x: number) => void): Promise<Analyse> {
   let s = newGame(rec.start);
   const n = s.players.length;
-  const alle: Entscheidung[] = [];
-  const letzteLog: Record<number, number> = {};
-  const letzteChance: Record<number, number> = {};
-  for (const p of s.players) { letzteLog[p.id] = s.log.at(-1)?.n ?? 0; letzteChance[p.id] = 1 / n; }
+  const schritte: Schritt[] = [];
+  let c = alleChancen(z, s) ?? s.players.map(() => 1 / n);
+  let stand = c;                       // chances after the last step shown
 
   for (let i = 0; i < rec.zuege.length; i++) {
     const { pid, action } = rec.zuege[i];
-    const t = think(w, s, pid);
-    if (t) {
-      const { o: chosen, approx } = matchNearest(s, t, action);
-      const { loss, rating } = bewerte(t.options, chosen);
-      const seit = letzteLog[pid];
-      alle.push({
-        zug: i, pid, round: s.round, options: t.options, best: t.options[0], chosen, approx, loss, rating, s,
-        seither: s.log.filter((e) => e.n > seit), glueck: t.options[0].p - letzteChance[pid],
+    const neu = applyAction(s, pid, action);
+    const bis = s.log.at(-1)?.n ?? 0;
+    const alles = neu.log.filter((e) => e.n > bis);
+    // the last move of a phase also starts the next director's turn (new director, draws a card): a step of its own
+    const wechsel = alles.findIndex((e) => e.kind === 'phase' && e.sym?.length === 1);
+    const log = wechsel < 0 ? alles : alles.slice(0, wechsel);
+    c = alleChancen(z, neu, c) ?? c;
+    const text = alles.length ? undefined : stilleAktion(s, action) ?? undefined;
+    if (log.length || text) {          // skip moves where nothing happens (pass, no reaction)
+      const t = think(ref.w, s, pid, ref.politik);
+      const wahl = t && t.options.length > 1 ? matchNearest(s, t, action) : null;
+      schritte.push({
+        zug: i, pid, action, round: s.round, phase: istSetup(s) ? 'setup' : currentPhase(s), vor: ohneLog(s), nach: ohneLog(neu), log, text,
+        cVor: stand, cNach: c,
+        ...(t && wahl?.o ? { art: t.art, options: t.options, chosen: wahl.o, approx: wahl.approx, urteil: urteile(t, wahl.o) } : {}),
       });
-      letzteLog[pid] = s.log.at(-1)?.n ?? 0;
-      letzteChance[pid] = (chosen ?? t.options[0]).p;
+      stand = c;
     }
-    s = applyAction(s, pid, action);
-    if (i % 40 === 0) { fortschritt?.(i / rec.zuege.length); await pause(); }
+    if (wechsel >= 0) {
+      schritte.push({ zug: i, pid: neu.director, action, round: neu.round, phase: null, vor: ohneLog(neu), nach: ohneLog(neu),
+        log: alles.slice(wechsel), cVor: stand, cNach: c });
+      stand = c;
+    }
+    s = neu;
+    if (i % 25 === 0) { fortschritt?.(i / rec.zuege.length); await pause(); }
   }
   fortschritt?.(1);
-
-  const winner = s.step.t === 'gameOver' ? s.step.winner : undefined;
-  const spieler: SpielerBilanz[] = s.players.map((p) => {
-    const es = alle.filter((e) => e.pid === p.id);
-    const zaehlt = es.filter((e) => e.rating !== 'equal' && e.rating !== 'unknown');
-    const gut = zaehlt.filter((e) => e.rating === 'great' || e.rating === 'best' || e.rating === 'good');
-    const koennen = -es.reduce((x, e) => x + e.loss, 0);
-    // after the last decision: what happened until the end (only known once the game is over)
-    const ergebnis = winner === undefined ? NaN : winner === p.id ? 1 : 0;
-    const rest = winner === undefined ? 0 : ergebnis - letzteChance[p.id];
-    const glueck = es.reduce((x, e) => x + e.glueck, 0) + rest;
-    return { pid: p.id, entscheidungen: es, genauigkeit: zaehlt.length ? gut.length / zaehlt.length : 1, bewertet: zaehlt.length, koennen, glueck, ergebnis };
-  });
-  return { n, zuege: rec.zuege.length, alle, spieler, winner, final: s };
-}
-
-/** The moments worth looking at for one player. */
-export function schluesselmomente(a: Analyse, pid: PlayerId) {
-  const es = a.spieler[pid].entscheidungen;
-  const maxBy = <T,>(xs: T[], f: (x: T) => number) => xs.reduce<T | undefined>((m, x) => (m === undefined || f(x) > f(m) ? x : m), undefined);
-  const toll = maxBy(es.filter((e) => e.rating === 'great' || e.rating === 'best'), (e) => e.options.length > 1 ? e.best.p - e.options[1].p : 0);
-  const fehler = maxBy(es.filter((e) => e.loss * 100 >= GRENZEN.gut), (e) => e.loss);
-  const glueck = maxBy(es.slice(1), (e) => e.glueck);
-  const pech = maxBy(es.slice(1), (e) => -e.glueck);
-  return {
-    toll: toll && toll.options.length > 1 && (toll.best.p - toll.options[1].p) * 100 >= 1 ? toll : undefined,
-    fehler,
-    glueck: glueck && glueck.glueck * 100 >= 2 ? glueck : undefined,
-    pech: pech && pech.glueck * 100 <= -2 ? pech : undefined,
-  };
+  const wenden = schritte.map((x, i) => ({ i, d: Math.max(...x.cNach.map((p, k) => Math.abs(p - x.cVor[k]))) }))
+    .filter((x) => x.d >= WENDE).map((x) => x.i);
+  return { n, schritte, winner: s.step.t === 'gameOver' ? s.step.winner : undefined, wenden };
 }

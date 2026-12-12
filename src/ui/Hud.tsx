@@ -45,7 +45,7 @@ const BAD: CardKind[] = ['negAttack', 'negProduction', 'removeSuper'];
 /** All players as equal tiles: victory points as a race to the target, who is acting now. */
 export function Scoreboard({ s, me, onInfo, chancen }: {
   s: GameState; me: PlayerId; onInfo: (k: CardKind) => void;
-  /** test helper: each player's win chance as the neural bot estimated it at their last decision */
+  /** test helper: every player's win chance as the strongest bot estimates it; adds up to 100 % */
   chancen?: Record<number, { p: number; prev?: number }>;
 }) {
   const target = s.settings.targetVP;
@@ -80,7 +80,7 @@ export function Scoreboard({ s, me, onInfo, chancen }: {
                 const c = chancen[p.id];
                 const d = c.prev === undefined ? 0 : c.p - c.prev;
                 return (
-                  <span className="chance" title="Win chance as the neural bot estimates it (at this player's last decision)">
+                  <span className="chance" title="Win chance as the strongest bot estimates it">
                     🧠 <b>{Math.round(c.p * 100)}%</b>{Math.abs(d) >= 0.01 && <span className={d < 0 ? 'down' : 'up'}>{d < 0 ? '▼' : '▲'}</span>}
                   </span>
                 );

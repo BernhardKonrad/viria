@@ -84,8 +84,9 @@ export function ProdTable() {
   );
 }
 
-export function Board({ s, onHint }: { s: GameState; onHint: (k: FieldKey) => void }) {
-  const current = currentPhase(s);
+/** `phase`: highlight this phase instead of the one being played (analysis: the step just shown). */
+export function Board({ s, onHint, phase }: { s: GameState; onHint: (k: FieldKey) => void; phase?: PhaseName | null }) {
+  const current = phase === undefined ? currentPhase(s) : phase;
   const supersAt = (loc: 'front' | 'infected' | 'productive') => (pid: PlayerId) =>
     liveSupers(s.players[pid]).filter((v) => v.location === loc).length;
 

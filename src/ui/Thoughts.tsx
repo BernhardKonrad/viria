@@ -106,6 +106,7 @@ export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp
   vergleich: { best: Option; mine?: Option; art: Thought['art'] } | null;
   /** my win chance now (strongest bot's estimate), if known */
   meineChance?: number;
+  /** win chances of all players before and after my last move, in whole percent (each adds up to 100) */
   meinungen: { pid: PlayerId; vorher: number; nachher: number }[];
 }) {
   if (!hasBrain) return <div className={`gedanke ${inline ? 'inline' : ''}`}>🧠 Bot thoughts need a neural opponent (Medium or Hard).</div>;
@@ -114,10 +115,10 @@ export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp
     <div className={`gedanke ${inline ? 'inline' : ''}`}>
       {tipp ? (
         tippOffen
-          ? <><div className="gh">🧠 The bot in your place{tipp.art === 'politik' ? ' would play' : ''}:</div><OptionBars options={tipp.options} art={tipp.art} /></>
+          ? <><div className="gh">🧠 The bot in your place{tipp.art === 'politik' ? ' would play (how likely)' : ' (win chance after each move)'}:</div><OptionBars options={tipp.options} art={tipp.art} /></>
           : <button className="btn ghost tipp" onClick={onTipp}>🧠 What would the bot do?{meineChance !== undefined && <small> (your chance now ≈ {pctText(meineChance)})</small>}</button>
       ) : gedanke ? (
-        <><div className="gh">{name(gedanke.pid)} {gedanke.vorher ? 'is weighing…' : 'weighed:'}{gedanke.art === 'politik' && <small> how likely it plays each move</small>}</div>
+        <><div className="gh">{name(gedanke.pid)} {gedanke.vorher ? 'is weighing…' : 'weighed:'}<small> {gedanke.art === 'politik' ? 'how likely it plays each move' : 'win chance after each move'}</small></div>
           <OptionBars options={gedanke.options} mark={gedanke.gewaehlt} art={gedanke.art} /></>
       ) : <div className="gh">🧠 Waiting for the next bot decision…</div>}
       {vergleich && (
@@ -133,11 +134,11 @@ export function ThoughtPanel({ s, me, hasBrain, gedanke, tipp, tippOffen, onTipp
       )}
       {meinungen.length > 0 && (
         <div className="vgl">
-          Opponents after your move:{' '}
+          Win chances after your move:{' '}
           {meinungen.map((m) => (
             <span key={m.pid} className="meinung">
               <span className="ptag" style={{ background: s.players[m.pid].color }}>{initial(s.players[m.pid].name)}</span>
-              {pctText(m.vorher)}→{pctText(m.nachher)}
+              {m.vorher}→{m.nachher}%
               <span className={m.nachher < m.vorher ? 'down' : m.nachher > m.vorher ? 'up' : ''}>{m.nachher < m.vorher ? '▼' : m.nachher > m.vorher ? '▲' : '='}</span>
             </span>
           ))}
